@@ -40,13 +40,15 @@ func (d *structDecoder) FromDom(vp unsafe.Pointer, node Node, ctx *context) erro
 	slots := d.slots
 
 	next := obj.Children()
-	for i, n := 0, obj.Len(); i < n; i++ {
+	size := obj.Len()
+	caseSensitive := ctx.Options()&uint64(consts.OptionCaseSensitive) != 0
+	for i, n := 0, size; i < n; i++ {
 		key, _ := NewNode(next).AsStrRef(ctx)
 		val := NewNode(PtrOffset(next, 1))
 		next = val.Next()
 
 		// find field idx
-		idx := d.fieldMap.Get(key, ctx.Options()&uint64(consts.OptionCaseSensitive) != 0)
+		idx := d.fieldMap.Get(key, caseSensitive)
 		if idx == -1 {
 			if Options(ctx.Options())&OptionDisableUnknown != 0 {
 				return error_field(key)
