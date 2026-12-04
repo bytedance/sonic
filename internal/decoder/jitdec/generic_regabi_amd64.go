@@ -499,6 +499,14 @@ func (self *_ValueDecoder) compile() {
 	self.Sjmp("JC", "_use_number")                    // JC       _use_number
 	self.Emit("BTQ", jit.Imm(_F_use_int64), _VAR_df)  // BTQ      _F_use_int64, df
 	self.Sjmp("JC", "_use_int64")                     // JC       _use_int64
+	/* `-0` is parsed as an integer zero, keep its sign like encoding/json */
+	self.Emit("CMPQ", _VAR_ss_Iv, jit.Imm(0))                // CMPQ    ss.Iv, $0
+	self.Sjmp("JNE", "_use_float64_dv")                      // JNE     _use_float64_dv
+	self.Emit("MOVQ", _VAR_ss_Ep, _AX)                       // MOVQ    ss.Ep, AX
+	self.Emit("CMPB", jit.Sib(_IP, _AX, 1, 0), jit.Imm('-')) // CMPB    (IP)(AX), $'-'
+	self.Sjmp("JNE", "_use_float64_dv")                      // JNE     _use_float64_dv
+	self.Emit("BTSQ", jit.Imm(63), _VAR_ss_Dv)               // BTSQ    $63, ss.Dv
+	self.Link("_use_float64_dv")                             // _use_float64_dv:
 	//TODO: use ss.Dv directly
 	self.Emit("MOVSD", _VAR_ss_Dv, _X0) // MOVSD   ss.Dv, X0
 
