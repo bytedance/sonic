@@ -150,14 +150,13 @@ func (self *Node) checkFast() error {
 	}
 }
 
-// isRaw returns true if node's underlying value is raw json
-//
-// Deprecated: not concurrent safe
-func (self Node) IsRaw() bool {
-	return self.t&_V_RAW != 0
+// IsRaw reports whether the node contains raw JSON. It is safe to call while
+// another reader parses the node.
+func (self *Node) IsRaw() bool {
+	return self != nil && self.isRaw()
 }
 
-// IsRaw returns true if node's underlying value is raw json
+// isRaw reports whether the node contains raw JSON.
 func (self *Node) isRaw() bool {
 	return self.loadt()&_V_RAW != 0
 }
