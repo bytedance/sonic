@@ -14,9 +14,14 @@ type fieldEntry struct {
 	fieldDec decFunc
 }
 
+type fieldSlot struct {
+	dec    decFunc
+	offset uintptr
+}
+
 type structDecoder struct {
 	fieldMap   *caching.FieldCache
-	fields     []fieldEntry
+	slots      []fieldSlot
 	structName string
 	typ        reflect.Type
 }
@@ -32,14 +37,18 @@ func (d *structDecoder) FromDom(vp unsafe.Pointer, node Node, ctx *context) erro
 		return error_mismatch(node, ctx, d.typ)
 	}
 
+	slots := d.slots
+
 	next := obj.Children()
-	for i := 0; i < obj.Len(); i++ {
+	size := obj.Len()
+	caseSensitive := ctx.Options()&uint64(consts.OptionCaseSensitive) != 0
+	for i, n := 0, size; i < n; i++ {
 		key, _ := NewNode(next).AsStrRef(ctx)
 		val := NewNode(PtrOffset(next, 1))
 		next = val.Next()
 
 		// find field idx
-		idx := d.fieldMap.Get(key, ctx.Options()&uint64(consts.OptionCaseSensitive) != 0)
+		idx := d.fieldMap.Get(key, caseSensitive)
 		if idx == -1 {
 			if Options(ctx.Options())&OptionDisableUnknown != 0 {
 				return error_field(key)
@@ -47,9 +56,9 @@ func (d *structDecoder) FromDom(vp unsafe.Pointer, node Node, ctx *context) erro
 			continue
 		}
 
-		offset := d.fields[idx].Path[0].Size
-		elem := unsafe.Pointer(uintptr(vp) + offset)
-		err := d.fields[idx].fieldDec.FromDom(elem, val, ctx)
+		slot := &slots[idx]
+		elem := unsafe.Pointer(uintptr(vp) + slot.offset)
+		err := slot.dec.FromDom(elem, val, ctx)
 
 		// deal with mismatch type errors
 		if gerr == nil && err != nil {

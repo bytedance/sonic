@@ -3,6 +3,8 @@ package optdec
 import (
 	"fmt"
 	"reflect"
+	"sync/atomic"
+	"unsafe"
 
 	"github.com/bytedance/sonic/internal/caching"
 	"github.com/bytedance/sonic/internal/rt"
@@ -13,15 +15,45 @@ var (
 	programCache = caching.CreateProgramCache()
 )
 
+// direct-mapped cache to skip programCache probing on the per-Decode entry
+// path. A slot is written only while it is still empty (first-wins): two
+// root types hashing to the same slot would otherwise evict each other on
+// every Decode, turning each lookup into a programCache probe plus a fresh
+// heap allocation; the colliding type just keeps using programCache. The
+// tab uses unsafe.Pointer with atomic.LoadPointer/StorePointer instead of
+// atomic.Pointer because the latter is go1.19+ while go.mod declares go 1.18
+// (amd64 + go1.18 must keep building). Entries are immutable once stored,
+// so racing first-wins stores are benign.
+const _FastFindSize = 1 << 10
+
+type _FastFindEntry struct {
+	vt  *rt.GoType
+	dec decFunc
+}
+
+var _fastFindTab [_FastFindSize]unsafe.Pointer // *_FastFindEntry
+
 func findOrCompile(vt *rt.GoType) (decFunc, error) {
+	slot := &_fastFindTab[vt.Hash&(_FastFindSize-1)]
+	if e := (*_FastFindEntry)(atomic.LoadPointer(slot)); e != nil && e.vt == vt {
+		return e.dec, nil
+	}
 	makeDecoder := func(vt *rt.GoType, _ ...interface{}) (interface{}, error) {
 		ret, err := newCompiler().compileType(vt.Pack())
 		return ret, err
 	}
 	if val := programCache.Get(vt); val != nil {
-		return val.(decFunc), nil
+		dec := val.(decFunc)
+		if atomic.LoadPointer(slot) == nil {
+			atomic.StorePointer(slot, unsafe.Pointer(&_FastFindEntry{vt: vt, dec: dec}))
+		}
+		return dec, nil
 	} else if ret, err := programCache.Compute(vt, makeDecoder); err == nil {
-		return ret.(decFunc), nil
+		dec := ret.(decFunc)
+		if atomic.LoadPointer(slot) == nil {
+			atomic.StorePointer(slot, unsafe.Pointer(&_FastFindEntry{vt: vt, dec: dec}))
+		}
+		return dec, nil
 	} else {
 		return nil, err
 	}
