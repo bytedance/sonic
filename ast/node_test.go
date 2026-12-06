@@ -32,6 +32,22 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestNodeUnmarshalJSONCopiesInput(t *testing.T) {
+	data := []byte(`{"a":1}`)
+	var n Node
+	require.NoError(t, json.Unmarshal(data, &n))
+
+	// the caller reuses its buffer, as json.Decoder does between Decode calls
+	copy(data, `{"b":2}`)
+
+	raw, err := n.Raw()
+	require.NoError(t, err)
+	require.Equal(t, `{"a":1}`, raw)
+	v, err := n.Get("a").Int64()
+	require.NoError(t, err)
+	require.Equal(t, int64(1), v)
+}
+
 func TestNodeSortKeys(t *testing.T) {
 	var src = `{"b":1,"a":2,"c":3}`
 	root, err := NewSearcher(src).GetByPath()
