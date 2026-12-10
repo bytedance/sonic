@@ -810,8 +810,13 @@ func (self *Node) SetByIndex(index int, node Node) (bool, error) {
 	if err := self.checkRaw(); err != nil {
 		return false, err
 	}
-	if err := node.Check(); err != nil {
-		return false, err
+	// Check the node by its type tag only, mirroring Set: calling Check() here
+	// would unescape the caller's node in place, which is not what setting a
+	// child should do. An error node is returned as-is, by pointer to the local
+	// copy, so the caller can unwrap the original error.
+	if node.loadt() == V_ERROR {
+		n := node
+		return false, &n
 	}
 
 	if index == 0 && (self.t == _V_NONE || self.t == types.V_NULL) {
@@ -1030,11 +1035,46 @@ func (self *Node) GetByPath(path ...interface{}) *Node {
 
 // Get loads given key of an object node on demands
 func (self *Node) Get(key string) *Node {
+	// Fast path: if the node is already a plain (non-raw, non-error, non-lazy)
+	// type, we can answer without going through checkRaw/should. A hit means the
+	// type bits need no materialization, and the mask excludes _V_LAZY, so the
+	// lazy loading branch inside skipKey can never be taken below. Fall back to
+	// the general path for raw, lazy or error nodes.
+	if it, ok := self.checkTypeFast(); ok {
+		if it != types.V_OBJECT {
+			return unwrapError(ErrUnsupportType)
+		}
+		// Fully-loaded object: a single linear scan over the pairs. An empty
+		// object, or a miss, means the key does not exist.
+		if self.len() > 0 {
+			if p, _ := (*linkedPairs)(self.p).Get(key); p != nil {
+				return &p.Value
+			}
+		}
+		return nil
+	}
 	if err := self.should(types.V_OBJECT); err != nil {
 		return unwrapError(err)
 	}
 	n, _ := self.skipKey(key)
 	return n
+}
+
+// checkTypeFast answers should's question with one plain load for a node whose
+// raw, error and lazy bits are all clear.
+//
+// It returns the node's current type and true when the tag can be trusted
+// without materializing the value; an unset _V_LAZY means skipKey would read
+// the same non-lazy storage this fast path reads. A nil node, or one carrying
+// _V_RAW, _V_LAZY or V_ERROR, returns (0, false) so the caller uses the general
+// checkRaw/should path.
+func (self *Node) checkTypeFast() (types.ValueType, bool) {
+	if self != nil {
+		if t := self.t; t&(_V_LAZY|_V_RAW|V_ERROR) == 0 {
+			return t, true
+		}
+	}
+	return 0, false
 }
 
 // Index indexies node at given idx,
