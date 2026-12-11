@@ -310,10 +310,10 @@ func (self *linkedPairs) Get(key string) (*Pair, int) {
 		i, ok := self.index[caching.StrHash(key)]
 		if ok {
 			n := self.At(i)
-			if n.Key == key {
+			if n.Key == key && n.Value.Exists() {
 				return n, i
 			}
-			// hash conflicts
+			// hash conflicts, or the pair has been removed
 			goto linear_search
 		} else {
 			return nil, -1
@@ -321,7 +321,9 @@ func (self *linkedPairs) Get(key string) (*Pair, int) {
 	}
 linear_search:
 	for i := 0; i < self.size; i++ {
-		if n := self.At(i); n.Key == key {
+		// a removed pair keeps its slot, zeroed: its key reads as "" and its
+		// value does not exist, so it must not shadow a real "" key
+		if n := self.At(i); n.Key == key && n.Value.Exists() {
 			return n, i
 		}
 	}
@@ -353,6 +355,9 @@ func (self *linkedPairs) ToSlice(con []Pair) {
 func (self *linkedPairs) ToMap(con map[string]Node) {
 	for i := 0; i < self.size; i++ {
 		n := self.At(i)
+		if !n.Value.Exists() {
+			continue
+		}
 		con[n.Key] = n.Value
 	}
 }
