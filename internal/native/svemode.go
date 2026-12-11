@@ -43,9 +43,13 @@ func sveVLFromPrctl(v uintptr) int {
 	return int(v & prSveVlLenMask)
 }
 
-// selectSveMode mirrors amd64's automatic AVX2/SSE selection: SVE is used by
-// default when the CPU is capable, and the SONIC_USE_SVE_* variables only
-// override ("1") or disable ("0") that choice.
+// selectSveMode keeps fixed-width SVE opt-in: the checked-in assembly bakes
+// 32-byte vector-length stack adjustments, and PR_SVE_GET_VL only reports the
+// calling thread's length, so the init thread cannot vouch for all threads
+// that may run Sonic. SVE is selected only when SONIC_USE_SVE_WRAPGOC or
+// SONIC_USE_SVE_LINKNAME explicitly requests it ("1", wrapgoc wins); NEON is
+// the default. The caller still gates this on the CPU and vector-length
+// checks via capable.
 func selectSveMode(capable bool, wrapEnv, linkEnv string) sveMode {
 	if !capable {
 		return sveModeNeon
@@ -55,9 +59,7 @@ func selectSveMode(capable bool, wrapEnv, linkEnv string) sveMode {
 		return sveModeWrapgoc
 	case linkEnv == "1":
 		return sveModeLinkname
-	case wrapEnv == "0" || linkEnv == "0":
-		return sveModeNeon
 	default:
-		return sveModeWrapgoc
+		return sveModeNeon
 	}
 }

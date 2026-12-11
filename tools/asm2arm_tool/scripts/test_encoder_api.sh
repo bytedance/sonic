@@ -70,17 +70,19 @@ function main() {
 
     # 执行所有组合的测试
     # SONIC_ENCODER_USE_VM 为任意非空值即启用 VM 编码器，空串为 JIT 编码器；
-    # SONIC_USE_SVE_WRAPGOC/LINKNAME 仅 "1"（强制）与 "0"（禁用）生效，空串为自动选择。
-    # 不设置变量：JIT + 按硬件能力自动选择 SVE（本脚本已限定鲲鹏 CPU，预期 wrapgoc）
+    # SONIC_USE_SVE_WRAPGOC/LINKNAME 为显式 opt-in：每个变量仅在严格取值为 "1" 时启用对应实现，
+    # 其他取值（空串、0 等）只禁用该变量对应的实现；两者同为 "1" 时 wrapgoc 优先，
+    # 因此下文的 WRAPGOC=0 + LINKNAME=1 组合会启用 linkname 实现。
+    # 不设置变量：JIT + NEON（固定宽度 SVE 默认关闭）
     run_tests "" "" ""
-    # JIT + 显式降级到 NEON，作为对照基线
-    run_tests "" 0 0
-    # JIT + 强制 SVE linkname 实现
+    # JIT + 显式启用 SVE wrapgoc 实现
+    run_tests "" 1 0
+    # JIT + 显式启用 SVE linkname 实现
     run_tests "" 0 1
-    # VM 编码器 + 自动 SVE，覆盖 VM 与 SVE wrapgoc 的默认组合
-    run_tests 1 "" ""
     # VM 编码器 + NEON native
     run_tests 1 0 0
+    # VM 编码器 + SVE wrapgoc 实现
+    run_tests 1 1 0
 
     echo ""
     echo "All tests completed!"

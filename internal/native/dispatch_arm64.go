@@ -89,6 +89,19 @@ var (
 var UseSveWrapgoc bool
 var UseSveLinkname bool
 
+// sveInitCapable and sveInitMode snapshot the capability probe and the mode
+// selected by init. Tests assert these snapshots instead of re-running the
+// probe, because sveVLCompatible reads PR_SVE_GET_VL, which is per-thread, and
+// a test goroutine may run on a different OS thread than init.
+var (
+	sveInitCapable bool
+	sveInitMode    sveMode
+)
+
+// sveWrapgocLoadDenied records that the wrapgoc loader could not map
+// executable memory during init, in which case the process fell back to NEON.
+var sveWrapgocLoadDenied bool
+
 //go:nosplit
 func GetByPathSveWrapgoc(s *string, p *int, path *[]interface{}, m *types.StateMachine) int {
 	return __GetByPath(rt.NoEscape(unsafe.Pointer(s)), rt.NoEscape(unsafe.Pointer(p)), rt.NoEscape(unsafe.Pointer(path)), rt.NoEscape(unsafe.Pointer(m)))
@@ -458,9 +471,11 @@ func CpuDetect() bool {
 
 // sveVLCompatible reports whether the effective SVE vector length of the
 // calling thread matches the length the checked-in assembly was built for.
-// It runs once during package init and cannot be re-checked per call, so every
-// thread that may execute Sonic must keep VL 32 and must not change it after
-// init (e.g. via prctl(PR_SVE_SET_VL)). The system default in
+// PR_SVE_GET_VL only reports the calling thread's length and it cannot be
+// re-checked per call, so this is a best-effort guard for the opt-in SVE path
+// only: applications that enable SVE must keep every thread that may execute
+// Sonic at VL 32 and must not change it after init (e.g. via
+// prctl(PR_SVE_SET_VL)). The system default in
 // /proc/sys/abi/sve_default_vector_length is not consulted: a thread's
 // effective length may differ from it.
 func sveVLCompatible() bool {
@@ -469,12 +484,15 @@ func sveVLCompatible() bool {
 }
 
 func init() {
-	switch selectSveMode(CpuDetect() && sveVLCompatible(),
-		os.Getenv("SONIC_USE_SVE_WRAPGOC"), os.Getenv("SONIC_USE_SVE_LINKNAME")) {
+	sveInitCapable = CpuDetect() && sveVLCompatible()
+	sveInitMode = selectSveMode(sveInitCapable,
+		os.Getenv("SONIC_USE_SVE_WRAPGOC"), os.Getenv("SONIC_USE_SVE_LINKNAME"))
+	switch sveInitMode {
 	case sveModeWrapgoc:
 		if useSveWrapgocSafe() {
 			UseSveWrapgoc = true
 		} else {
+			sveWrapgocLoadDenied = true
 			useNeon()
 		}
 	case sveModeLinkname:

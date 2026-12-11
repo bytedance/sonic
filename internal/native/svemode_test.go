@@ -65,12 +65,13 @@ func TestSelectSveMode(t *testing.T) {
 		want       sveMode
 	}{
 		{"incapable ignores envs", false, "1", "1", sveModeNeon},
-		{"auto uses wrapgoc", true, "", "", sveModeWrapgoc},
-		{"force wrapgoc", true, "1", "", sveModeWrapgoc},
-		{"force linkname", true, "", "1", sveModeLinkname},
+		{"default uses neon", true, "", "", sveModeNeon},
+		{"opt-in wrapgoc", true, "1", "", sveModeWrapgoc},
+		{"opt-in linkname", true, "", "1", sveModeLinkname},
 		{"wrapgoc has priority", true, "1", "1", sveModeWrapgoc},
-		{"disable sve", true, "0", "", sveModeNeon},
-		{"disable sve via linkname env", true, "", "0", sveModeNeon},
+		{"zero keeps neon", true, "0", "", sveModeNeon},
+		{"zero keeps neon via linkname env", true, "", "0", sveModeNeon},
+		{"non-1 values keep neon", true, "true", "yes", sveModeNeon},
 		{"linkname overrides wrapgoc disable", true, "0", "1", sveModeLinkname},
 	}
 	for _, c := range cases {
