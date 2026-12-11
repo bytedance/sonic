@@ -22,46 +22,97 @@ package ast
 import (
 	optdec "github.com/bytedance/sonic/internal/decoder/optdec"
 	"github.com/bytedance/sonic/internal/native/types"
-	"github.com/bytedance/sonic/internal/rt"
 )
 
-// fastGeneric decodes the raw json text of a container node directly into a
-// generic value via the optdec fast path, bypassing the intermediate Node
-// tree (which Interface() discards anyway). ok=false when the node is not a
-// raw container or the text fails to decode, letting the caller fall back to
-// its canonical (error-exact) path.
-//
-// Observable side effect (declared in Interface()'s doc comment): the node is
-// NOT re-parsed, so it stays raw afterwards — IsRaw() remains true and Raw()
-// keeps returning the original, whitespace-preserving text rather than the
-// normalized compacted form of the canonical path.
-//
-// This file carries the same build constraint as api.go: it may only pull in
-// optdec (which depends on internal/native) on the platforms where the native
-// implementation exists, so tagless files in this package never break the
-// compat builds.
+// fastGeneric builds both outputs from one native parse. Concurrent nodes
+// retain the standard parser's locking and lazy child publication rules.
 func (self *Node) fastGeneric(useNumber bool) (interface{}, bool) {
-	if self == nil {
+	if self == nil || self.m != nil {
 		return nil, false
-	}
-	// ConcurrentRead raw nodes (m != nil) may be lazily parsed by a concurrent
-	// reader: parseRaw's assign() rewrites self.p/self.l under the write lock.
-	// Reading p/l here must therefore follow the same rlock/runlock convention
-	// as Raw()/Interface()'s other paths, or this read races with that write
-	// (and a torn p/l pair can build an out-of-bounds string). Plain nodes
-	// (m == nil) take no lock at all; the nil check is free.
-	if lock := self.rlock(); lock {
-		defer self.runlock()
 	}
 	t := self.loadt()
-	if t&_V_RAW == 0 {
+	if t != types.V_OBJECT|_V_RAW && t != types.V_ARRAY|_V_RAW {
 		return nil, false
 	}
-	if base := t & _MASK_RAW; base != types.V_OBJECT && base != types.V_ARRAY {
+	var parsed Node
+	var value interface{}
+	if !optdec.WithGenericDOM(self.toString(), func(root optdec.Node, ctx *optdec.Context) bool {
+		var ok bool
+		parsed, value, ok = genericDOMValue(root, ctx, useNumber)
+		return ok
+	}) {
 		return nil, false
 	}
-	if v, ok := optdec.DecodeGeneric(rt.StrFrom(self.p, int64(self.l)), useNumber); ok {
-		return v, true
+	*self = parsed
+	return value, true
+}
+
+// genericDOMValue preserves the order and original number text in the AST,
+// while converting each value before assigning duplicate keys in the result.
+func genericDOMValue(n optdec.Node, ctx *optdec.Context, useNumber bool) (Node, interface{}, bool) {
+	switch n.Type() {
+	case optdec.KObject:
+		obj := n.Object()
+		size := obj.Len()
+		out := make(map[string]interface{}, size)
+		if size == 0 {
+			return Node{t: types.V_OBJECT}, out, true
+		}
+		pairs := new(linkedPairs)
+		child := optdec.NewNode(obj.Children())
+		for i := 0; i < size; i++ {
+			key, ok := child.AsStr(ctx)
+			if !ok {
+				return Node{}, nil, false
+			}
+			child = optdec.NewNode(child.Next())
+			v, generic, ok := genericDOMValue(child, ctx, useNumber)
+			if !ok {
+				return Node{}, nil, false
+			}
+			pairs.Push(NewPair(key, v))
+			out[key] = generic
+			child = optdec.NewNode(child.Next())
+		}
+		return newObject(pairs), out, true
+	case optdec.KArray:
+		arr := n.Array()
+		size := arr.Len()
+		out := make([]interface{}, size)
+		if size == 0 {
+			return Node{t: types.V_ARRAY}, out, true
+		}
+		nodes := new(linkedNodes)
+		child := optdec.NewNode(arr.Children())
+		for i := range out {
+			v, generic, ok := genericDOMValue(child, ctx, useNumber)
+			if !ok {
+				return Node{}, nil, false
+			}
+			nodes.Push(v)
+			out[i] = generic
+			child = optdec.NewNode(child.Next())
+		}
+		return newArray(nodes), out, true
+	case optdec.KNull:
+		return NewNull(), nil, true
+	case optdec.KTrue, optdec.KFalse:
+		b := n.Bool()
+		return NewBool(b), b, true
+	case optdec.KStringCommon, optdec.KStringEscaped:
+		text, _ := n.AsStr(ctx)
+		return NewString(text), text, true
+	case optdec.KRawNumber:
+		num := n.Number(ctx)
+		if useNumber {
+			return NewNumber(string(num)), num, true
+		}
+		f, err := num.Float64()
+		if err != nil {
+			return Node{}, nil, false
+		}
+		return NewNumber(string(num)), f, true
+	default:
+		return Node{}, nil, false
 	}
-	return nil, false
 }

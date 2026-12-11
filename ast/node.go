@@ -1322,12 +1322,6 @@ func (self *Node) unsafeArray() (*linkedNodes, error) {
 // Interface loads all children under all paths from this node,
 // and converts itself as generic type.
 // WARN: all numeric nodes are cast to float64
-//
-// NOTE: on native platforms (see fastgeneric_opt.go) a raw container node is
-// decoded through the optdec fast path *without* re-parsing this node, so the
-// node itself stays raw: IsRaw() keeps returning true and Raw() still yields
-// the original (non-normalized, whitespace-preserving) text instead of the
-// canonical compacted form produced by fully parsing the node.
 func (self *Node) Interface() (interface{}, error) {
 	// fast path: a raw container node is decoded directly into the generic
 	// value, skipping the intermediate Node tree (which this API discards).

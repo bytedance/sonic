@@ -172,3 +172,27 @@ func TestInterfaceContractDuplicateOverflow(t *testing.T) {
 		}
 	}
 }
+
+func TestInterfaceContractRawState(t *testing.T) {
+	for _, convert := range []func(*Node) (interface{}, error){(*Node).Interface, (*Node).InterfaceUseNumber} {
+		n := NewRaw(`{ "a": 1 }`)
+		if _, err := convert(&n); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := n.Raw()
+		if err != nil || n.IsRaw() || raw != `{"a":1}` {
+			t.Fatalf("Raw() = %q, %v; IsRaw() = %v", raw, err, n.IsRaw())
+		}
+	}
+}
+
+func BenchmarkInterfaceRawScalarObject(b *testing.B) {
+	const data = `{"name":"sonic","count":42,"enabled":true,"empty":null,"ratio":1.5,"other":false}`
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		n := NewRaw(data)
+		if _, err := n.Interface(); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

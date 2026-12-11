@@ -19,52 +19,40 @@
 
 package ast
 
-// These tests only run where the optdec fast path exists (same build
-// constraint as fastgeneric_opt.go) and pin its declared observable side
-// effect: a raw container node stays raw after Interface()/InterfaceUseNumber().
-
 import (
 	"encoding/json"
 	"math"
+	"reflect"
 	"sync"
 	"testing"
 )
 
-func TestFastGenericNodeStaysRaw(t *testing.T) {
-	for _, data := range []string{
-		`{"a" : 1,  "b" : [ 2, 3 ]}`,
-		`[ 1 , {"x":-0} ]`,
-	} {
-		n := NewRaw(data)
-		if !n.IsRaw() {
-			t.Fatalf("NewRaw(%q) is not raw", data)
-		}
-		rawBefore, err := n.Raw()
-		if err != nil {
-			t.Fatalf("Raw() before: %v", err)
-		}
-		if _, err := n.Interface(); err != nil {
-			t.Fatalf("Interface(%q): %v", data, err)
-		}
-		// declared side effect: the node is NOT re-parsed by the fast path
-		if !n.IsRaw() {
-			t.Fatalf("node must stay raw after Interface(): %q", data)
-		}
-		rawAfter, err := n.Raw()
-		if err != nil {
-			t.Fatalf("Raw() after: %v", err)
-		}
-		if rawAfter != rawBefore {
-			t.Fatalf("Raw() changed after Interface(): before %q, after %q", rawBefore, rawAfter)
-		}
-
-		// InterfaceUseNumber on a fresh raw node likewise stays raw
-		m := NewRaw(data)
-		if _, err := m.InterfaceUseNumber(); err != nil {
-			t.Fatalf("InterfaceUseNumber(%q): %v", data, err)
-		}
-		if !m.IsRaw() {
-			t.Fatalf("node must stay raw after InterfaceUseNumber(): %q", data)
+func TestFastGenericMaterializesNode(t *testing.T) {
+	for _, data := range []string{`{"a" : 1, "b" : [2, 3], "a": 4}`, `[1, {"x": -0, "s": "a\nb"}]`, `{}`, `[]`} {
+		for _, useNumber := range []bool{false, true} {
+			n, want := NewRaw(data), NewRaw(data)
+			if err := want.checkRaw(); err != nil {
+				t.Fatal(err)
+			}
+			var expected interface{}
+			var err error
+			if useNumber {
+				expected, err = want.InterfaceUseNumber()
+			} else {
+				expected, err = want.Interface()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, ok := n.fastGeneric(useNumber)
+			if !ok || n.IsRaw() || !reflect.DeepEqual(got, expected) {
+				t.Fatalf("fastGeneric(%q, %v) = %#v, %v; raw=%v; want %#v", data, useNumber, got, ok, n.IsRaw(), expected)
+			}
+			raw, err := n.Raw()
+			wantRaw, wantErr := want.Raw()
+			if err != nil || wantErr != nil || raw != wantRaw {
+				t.Fatalf("Raw() = %q, %v; want %q, %v", raw, err, wantRaw, wantErr)
+			}
 		}
 	}
 }
@@ -84,6 +72,7 @@ func TestFastGenericNegativeZeroFastPath(t *testing.T) {
 		t.Fatalf("fast path dropped -0.0 sign: %#v", m["e"])
 	}
 
+	n = NewRaw(`{"a":-0,"e":[-0.0]}`)
 	v, ok = n.fastGeneric(true)
 	if !ok {
 		t.Fatalf("fastGeneric(useNumber) failed on raw object")
@@ -93,13 +82,7 @@ func TestFastGenericNegativeZeroFastPath(t *testing.T) {
 	}
 }
 
-// TestFastGenericConcurrentReadRace is an amplified -race regression test for
-// the fastGeneric data race on ConcurrentRead nodes (round-3 review finding):
-// fastGeneric used to read self.p/self.l without taking the node's read lock,
-// while a concurrent lazy parse (parseRaw -> assign, under the write lock)
-// rewrote those fields — a torn p/l pair could even build an out-of-bounds
-// string. Interface()/InterfaceUseNumber() on the raw nodes must now follow
-// the same rlock/runlock serialization as the other accessors.
+// ConcurrentRead nodes retain the canonical locking and publication path.
 func TestFastGenericConcurrentReadRace(t *testing.T) {
 	src := `{"o":{"a":-0,"b":[1,2,{"c":3}]},"arr":[1,{"d":2}]}`
 	s := NewSearcher(src)
@@ -115,7 +98,7 @@ func TestFastGenericConcurrentReadRace(t *testing.T) {
 	const N = 2000 // 3 goroutines each: stays under the race detector's 8128 cap
 	for i := 0; i < N; i++ {
 		ops := []func(){
-			func() { // fast path: reads p/l (rlock'd) without forcing a parse
+			func() {
 				n := root.GetByPath("o")
 				if _, err := n.Interface(); err != nil {
 					t.Error(err)
@@ -125,7 +108,7 @@ func TestFastGenericConcurrentReadRace(t *testing.T) {
 				n := root.GetByPath("o")
 				_ = n.GetByPath("b", 2, "c")
 			},
-			func() { // second raw node, useNumber variant of the fast path
+			func() { // second raw node, useNumber variant
 				n := root.GetByPath("arr")
 				if _, err := n.InterfaceUseNumber(); err != nil {
 					t.Error(err)
