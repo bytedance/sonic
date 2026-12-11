@@ -87,8 +87,19 @@ func (c *FieldCache) Get(name string, caseSensitive bool) int {
 		return c.legacy.Get(name, caseSensitive)
 	}
 	n := len(name)
-	if n >= len(c.buckets) { // n > maxLen: cannot hit
-		return -1
+	if n >= len(c.buckets) { // n > maxLen: exact match cannot hit
+		if caseSensitive {
+			return -1
+		}
+		// Unicode lowercase folding compresses a key by at most 3x
+		// ('K' U+212A: 3 bytes -> 1 byte), so beyond 3*maxLen the folded
+		// key is still longer than every field name — no bucket can hit.
+		// ASCII keys never fold to a different length. Both checks are
+		// cheap and keep this overrun path allocation-free.
+		if n > 3*(len(c.buckets)-1) || !hasNonASCII(name) {
+			return -1
+		}
+		return c.foldGet(name)
 	}
 	b := c.buckets[n]
 
@@ -148,7 +159,51 @@ func (c *FieldCache) Get(name string, caseSensitive bool) int {
 			}
 		}
 	}
+	// The raw bucket scan missed: only a non-ASCII key can still match,
+	// because Unicode folding may change its byte length and the folded key
+	// then belongs to a different bucket. ASCII misses are final — the
+	// scans above already implement the complete ASCII fold semantics.
+	if !hasNonASCII(name) {
+		return -1
+	}
+	return c.foldGet(name)
+}
+
+// foldGet resolves a case-insensitive match for a key that contains
+// non-ASCII bytes and whose raw bucket scan missed. Callers must have
+// checked hasNonASCII(name). The key is folded first: Unicode lowercase
+// folding can change the byte length ('K' U+212A -> "k"), so the folded key
+// may belong to a different length bucket. Field names are ASCII here, so a
+// folded key that is still non-ASCII cannot match; a folded lower-case ASCII
+// key compares exactly against the build-time folded field names.
+func (c *FieldCache) foldGet(name string) int {
+	f := strings.ToLower(name)
+	if hasNonASCII(f) || len(f) >= len(c.buckets) {
+		return -1
+	}
+	for i := range c.buckets[len(f)] {
+		if c.buckets[len(f)][i].low == f {
+			return int(c.buckets[len(f)][i].lo)
+		}
+	}
 	return -1
+}
+
+// hasNonASCII reports whether s contains a byte >= 0x80, i.e. a key that
+// needs Unicode folding before it can match an ASCII field name.
+func hasNonASCII(s string) bool {
+	for len(s) >= 8 {
+		if load64(s)&0x8080808080808080 != 0 {
+			return true
+		}
+		s = s[8:]
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return true
+		}
+	}
+	return false
 }
 
 // foldHashBucketMin is the bucket size at or below which the fold scan skips
