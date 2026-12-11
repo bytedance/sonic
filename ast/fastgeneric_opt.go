@@ -100,7 +100,10 @@ func genericDOMValue(n optdec.Node, ctx *optdec.Context, useNumber bool) (Node, 
 		b := n.Bool()
 		return NewBool(b), b, true
 	case optdec.KStringCommon, optdec.KStringEscaped:
-		text, _ := n.AsStr(ctx)
+		text, ok := n.AsStr(ctx)
+		if !ok {
+			return Node{}, nil, false
+		}
 		return NewString(text), text, true
 	case optdec.KRawNumber:
 		num := n.Number(ctx)
