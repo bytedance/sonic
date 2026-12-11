@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 
 	"github.com/bytedance/sonic/internal/decoder/consts"
+	"github.com/bytedance/sonic/internal/rt"
 )
 
 // DecodeGeneric decodes one json value from s into a generic
@@ -28,27 +29,26 @@ import (
 // caller fall back to its canonical (error-exact) path.
 func DecodeGeneric(s string, useNumber bool) (interface{}, bool) {
 	var v interface{}
-	pos := 0
-	// always decode with OptionUseNumber so every number keeps its exact
-	// source text as a json.Number: the KUint/KSint classification drops the
-	// sign of integer zero ("-0" parses to KSint(0), then float64(0) is +0),
-	// while json.Number("-0").Float64() keeps the negative zero, matching the
-	// ast package's canonical path and encoding/json. Callers without the
-	// useNumber contract get the json.Number values folded back into float64
-	// below, so the returned value only contains json.Number when useNumber.
-	f := uint64(consts.OptionUseNumber)
-	if err := Decode(&s, &pos, f, &v); err != nil {
-		return nil, false
-	}
-	// reject trailing content beyond one json value (whitespace allowed), so
-	// inputs like `{"a":1} garbage` fall back to the caller's canonical path
-	// instead of being silently accepted (fail-open).
-	for ; pos < len(s); pos++ {
-		switch s[pos] {
-		case ' ', '\t', '\n', '\r':
-		default:
-			return nil, false
+	ok := WithGenericDOM(s, func(root Node, ctx *Context) bool {
+		// Validate every number before the result map can overwrite duplicate keys.
+		if !useNumber {
+			end := root.Next()
+			it := NewNodeIter(root)
+			for it.Peek().cptr != end {
+				n := it.Next()
+				if n.IsRawNumber() {
+					if _, err := n.Number(ctx).Float64(); err != nil {
+						return false
+					}
+				}
+			}
 		}
+		var err error
+		v, err = root.AsEface(ctx)
+		return err == nil
+	})
+	if !ok {
+		return nil, false
 	}
 	// without OptionUseNumber the caller's contract is that all numbers are
 	// float64; normalize the whole tree back to float64 and bail out on
@@ -60,6 +60,24 @@ func DecodeGeneric(s string, useNumber bool) (interface{}, bool) {
 		}
 	}
 	return v, true
+}
+
+// WithGenericDOM visits a complete JSON value using the number-preserving
+// native parser. The DOM and borrowed parser storage are valid only during visit.
+func WithGenericDOM(s string, visit func(Node, *Context) bool) bool {
+	ctx, err := NewContext(s, 0, uint64(consts.OptionUseNumber), rt.AnyType)
+	defer ctx.Delete()
+	if err != nil {
+		return false
+	}
+	for pos := ctx.Parser.Pos(); pos < len(s); pos++ {
+		switch s[pos] {
+		case ' ', '\t', '\n', '\r':
+		default:
+			return false
+		}
+	}
+	return visit(ctx.Root(), &ctx)
 }
 
 // numbersToFloat64 converts every json.Number inside a decoded generic tree

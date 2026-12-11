@@ -16,16 +16,12 @@
 
 package ast
 
-// These tests pin the observable contracts of Interface()/InterfaceUseNumber()
-// on both the optdec fast path (fastgeneric_opt.go) and the canonical path
-// (fastgeneric_compat.go builds): negative-zero sign preservation, float64
-// number contract, json.Number contract, trailing-garbage rejection, and
-// equivalence with encoding/json.
-
 import (
 	"encoding/json"
+	"errors"
 	"math"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -112,7 +108,7 @@ func TestInterfaceContractUseNumberNegativeZero(t *testing.T) {
 }
 
 func TestInterfaceContractFloat64Parity(t *testing.T) {
-	datas := []string{
+	inputs := []string{
 		`{}`,
 		`[]`,
 		`{"i":9007199254740993}`,
@@ -121,7 +117,7 @@ func TestInterfaceContractFloat64Parity(t *testing.T) {
 		`{"deep":{"a":[{"b":1},[2,3],null]}}`,
 		`  {"spaced" : [ 1 , 2 ] }  `,
 	}
-	for _, data := range datas {
+	for _, data := range inputs {
 		n := NewRaw(data)
 		v, err := n.Interface()
 		if err != nil {
@@ -160,6 +156,19 @@ func TestInterfaceContractTrailingGarbage(t *testing.T) {
 		n := NewRaw(data)
 		if _, err := n.Interface(); err != nil {
 			t.Fatalf("Interface(%q): %v", data, err)
+		}
+	}
+}
+
+func TestInterfaceContractDuplicateOverflow(t *testing.T) {
+	for _, data := range []string{`{"a":1e400,"a":1}`, `[{"a":1e400,"a":1}]`} {
+		n := NewRaw(data)
+		if _, err := n.Interface(); !errors.Is(err, strconv.ErrRange) {
+			t.Fatalf("Interface(%s): got %v, want range error", data, err)
+		}
+		n = NewRaw(data)
+		if _, err := n.InterfaceUseNumber(); err != nil {
+			t.Fatalf("InterfaceUseNumber(%s): %v", data, err)
 		}
 	}
 }
