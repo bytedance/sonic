@@ -22,6 +22,7 @@ package encoder
 import (
 	"encoding/json"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -175,6 +176,6 @@ func TestQuotePlainASCIIAllocation(t *testing.T) {
 	allocs := testing.AllocsPerRun(100, func() { got = Quote(input) })
 	require.Equal(t, want, got)
 	if allocs > 1 {
-		t.Fatalf("Quote allocated %.1f times, want at most 1", allocs)
+		t.Fatalf("Quote allocated %.1f times on %s/%s, want at most 1", allocs, runtime.GOARCH, runtime.Version())
 	}
 }
