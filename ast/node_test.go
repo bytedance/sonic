@@ -916,6 +916,55 @@ func TestUnset(t *testing.T) {
 
 }
 
+func TestUnsetThenUseNode(t *testing.T) {
+	arr := NewRaw(`[1,2,3]`)
+	exist, err := arr.UnsetByIndex(0)
+	require.NoError(t, err)
+	require.True(t, exist)
+
+	nodes, err := arr.ArrayUseNode()
+	require.NoError(t, err)
+	require.Equal(t, 2, len(nodes))
+	for i, want := range []int64{2, 3} {
+		got, err := nodes[i].Int64()
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	}
+
+	obj := NewRaw(`{"":1,"a":2,"b":3}`)
+	exist, err = obj.Unset("a")
+	require.NoError(t, err)
+	require.True(t, exist)
+
+	pairs, err := obj.MapUseNode()
+	require.NoError(t, err)
+	require.Equal(t, 2, len(pairs))
+	for k, want := range map[string]int64{"": 1, "b": 3} {
+		n, ok := pairs[k]
+		require.True(t, ok)
+		got, err := n.Int64()
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	}
+}
+
+func TestUnsetThenSetEmptyKey(t *testing.T) {
+	root := NewRaw(`{"a":1,"":2}`)
+	exist, err := root.Unset("a")
+	require.NoError(t, err)
+	require.True(t, exist)
+
+	require.True(t, root.Get("").Exists())
+
+	exist, err = root.Set("", NewNumber("3"))
+	require.NoError(t, err)
+	require.True(t, exist)
+
+	out, err := root.MarshalJSON()
+	require.NoError(t, err)
+	require.Equal(t, `{"":3}`, string(out))
+}
+
 // func TestUnsafeNode(t *testing.T) {
 //     str, loop := getTestIteratorSample(_DEFAULT_NODE_CAP)
 

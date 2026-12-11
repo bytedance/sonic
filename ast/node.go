@@ -1762,8 +1762,20 @@ func (self *Node) toGenericArrayUseNode() ([]Node, error) {
 
 	var s = (*linkedNodes)(self.p)
 	var out = make([]Node, nb)
-	s.ToSlice(out)
 
+	/* some nodes got unset, their zeroed slots are still in the storage */
+	if s.Len() != nb {
+		var i int
+		for j := 0; j < s.Len() && i < nb; j++ {
+			if v := s.At(j); v.Exists() {
+				out[i] = *v
+				i++
+			}
+		}
+		return out[:i], nil
+	}
+
+	s.ToSlice(out)
 	return out, nil
 }
 
