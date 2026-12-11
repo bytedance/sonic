@@ -22,6 +22,7 @@ package encoder
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/bytedance/sonic/option"
@@ -165,4 +166,15 @@ func TestEncoder_Marshal_EscapeHTML(t *testing.T) {
 	ret, err = Encode(m, EscapeHTML)
 	require.Equal(t, string(ret), "{\"K\":\"\\u2028\\u2028\xe2\"}")
 	require.NoError(t, err)
+}
+
+func TestQuotePlainASCIIAllocation(t *testing.T) {
+	input := strings.Repeat("a", 1024)
+	want := `"` + input + `"`
+	var got string
+	allocs := testing.AllocsPerRun(100, func() { got = Quote(input) })
+	require.Equal(t, want, got)
+	if allocs > 1 {
+		t.Fatalf("Quote allocated %.1f times, want at most 1", allocs)
+	}
 }
