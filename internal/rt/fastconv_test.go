@@ -1,6 +1,7 @@
 package rt
 
 import (
+	"encoding/json"
 	"reflect"
 	"testing"
 	"unsafe"
@@ -95,6 +96,44 @@ func TestFastConvT64(t *testing.T) {
 		exp = interface{}(v)
 		pool.Conv(uint64(v), typ, &got)
 		assert.Equal(t, exp, got)
+	})
+}
+
+func TestFastConvPoolExhausted(t *testing.T) {
+	t.Run("TSlice", func(t *testing.T) {
+		pool := NewTslicePool(0)
+		buf := []string{"hello"}
+		typ := UnpackType(reflect.TypeOf([]string(nil)))
+
+		var got interface{}
+		pool.Conv(*((*GoSlice)(unsafe.Pointer(&buf))), typ, &got)
+		assert.Equal(t, interface{}(buf), got)
+	})
+
+	t.Run("TString", func(t *testing.T) {
+		pool := NewTstringPool(0)
+
+		var got interface{}
+		pool.Conv("hello", &got)
+		assert.Equal(t, interface{}("hello"), got)
+	})
+
+	t.Run("TNumber", func(t *testing.T) {
+		pool := NewTstringPool(0)
+
+		var got interface{}
+		pool.ConvNum(json.Number("123456"), &got)
+		assert.Equal(t, interface{}(json.Number("123456")), got)
+	})
+
+	t.Run("T64", func(t *testing.T) {
+		pool := NewT64Pool(0)
+		v := 123456
+		typ := UnpackType(reflect.TypeOf(v))
+
+		var got interface{}
+		pool.Conv(uint64(v), typ, &got)
+		assert.Equal(t, interface{}(v), got)
 	})
 }
 
