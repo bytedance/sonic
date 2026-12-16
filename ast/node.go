@@ -1323,6 +1323,13 @@ func (self *Node) unsafeArray() (*linkedNodes, error) {
 // and converts itself as generic type.
 // WARN: all numeric nodes are cast to float64
 func (self *Node) Interface() (interface{}, error) {
+	// fast path: a raw container node is decoded directly into the generic
+	// value, skipping the intermediate Node tree (which this API discards).
+	// On any decode error, fall through to the canonical path so that error
+	// semantics stay exactly the same.
+	if v, ok := self.fastGeneric(false); ok {
+		return v, nil
+	}
 	if err := self.checkRaw(); err != nil {
 		return nil, err
 	}
@@ -1378,6 +1385,9 @@ func (self *Node) packAny() interface{} {
 // InterfaceUseNumber works same with Interface()
 // except numeric nodes are cast to json.Number
 func (self *Node) InterfaceUseNumber() (interface{}, error) {
+	if v, ok := self.fastGeneric(true); ok {
+		return v, nil
+	}
 	if err := self.checkRaw(); err != nil {
 		return nil, err
 	}

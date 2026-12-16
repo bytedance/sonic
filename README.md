@@ -394,6 +394,25 @@ Sonic **DOES NOT** ensure to support all environments, due to the difficulty of 
 
 ## Tips
 
+### ARM64 SVE acceleration
+
+On ARM64, Sonic uses the NEON implementation by default. The SVE implementations are built for a fixed 32-byte SVE vector length, and since `prctl(PR_SVE_GET_VL)` only reports the calling thread's effective vector length, Sonic cannot verify that every thread that may execute it keeps the same length. The SVE implementations are therefore opt-in and must be requested explicitly with environment variables, which are read once at startup:
+
+| Variable | Value | Effect |
+|---|---|---|
+| `SONIC_USE_SVE_WRAPGOC` | `1` | Enable the SVE wrapgoc implementation |
+| `SONIC_USE_SVE_LINKNAME` | `1` | Enable the SVE linkname implementation |
+
+The opt-in only takes effect when the CPU and vector-length checks pass; otherwise Sonic keeps NEON. Each variable enables its implementation only when set to exactly `1`; any other value, including `0` and the empty string, leaves that variable's implementation disabled. When both are set to `1`, `SONIC_USE_SVE_WRAPGOC` wins. Note that setting `SONIC_USE_SVE_WRAPGOC=0` does not switch SVE off as a whole: if `SONIC_USE_SVE_LINKNAME=1` is present as well, the SVE linkname implementation is still selected.
+
+For example, to opt in:
+
+```bash
+SONIC_USE_SVE_WRAPGOC=1 go test ./...
+```
+
+SVE is enabled only when the process runs on a Kunpeng CPU (CPU part `0xd02`/`0xd06`) and the effective vector length read via `prctl(PR_SVE_GET_VL)` during package init is 32 bytes. Since the vector length is per-thread, this check is only a best-effort guard for the init thread: applications that opt in must keep every thread that may execute Sonic at a uniform 32-byte VL, and must not change it with `prctl(PR_SVE_SET_VL)` after initialization (new threads inherit the creating thread's VL as determined by the kernel; the system default in `/proc/sys/abi/sve_default_vector_length` may differ from the effective value). Enabling the wrapgoc implementation also maps executable memory during initialization; if the environment forbids it (e.g. SELinux `execmem` or strict seccomp), Sonic falls back to NEON. These variables only control the native SIMD path; the encoder uses the ARM64 JIT by default, and setting `SONIC_ENCODER_USE_VM` to any non-empty value falls back to the VM encoder.
+
 ### Pretouch
 
 Since Sonic uses [golang-asm](https://github.com/twitchyliquid64/golang-asm) as a JIT assembler, which is NOT very suitable for runtime compiling, first-hit running of a huge schema may cause request-timeout or even process-OOM. For better stability, we advise **using `PretouchMany()` for huge-schema or lantency-sensitive applications** before `Marshal()/Unmarshal()`.

@@ -20,6 +20,7 @@ import (
 	"bufio"
 	"os"
 	"strings"
+	"syscall"
 	"unsafe"
 
 	neon "github.com/bytedance/sonic/internal/native/neon"
@@ -87,6 +88,19 @@ var (
 )
 var UseSveWrapgoc bool
 var UseSveLinkname bool
+
+// sveInitCapable and sveInitMode snapshot the capability probe and the mode
+// selected by init. Tests assert these snapshots instead of re-running the
+// probe, because sveVLCompatible reads PR_SVE_GET_VL, which is per-thread, and
+// a test goroutine may run on a different OS thread than init.
+var (
+	sveInitCapable bool
+	sveInitMode    sveMode
+)
+
+// sveWrapgocLoadDenied records that the wrapgoc loader could not map
+// executable memory during init, in which case the process fell back to NEON.
+var sveWrapgocLoadDenied bool
 
 //go:nosplit
 func GetByPathSveWrapgoc(s *string, p *int, path *[]interface{}, m *types.StateMachine) int {
@@ -375,6 +389,23 @@ func useSveLinkname() {
 	S_parse_with_padding = sve_linkname.S_parse_with_padding
 }
 
+// useSveWrapgocSafe installs the SVE wrappers, falling back to NEON when the
+// loader cannot map executable memory (e.g. hardened execmem policies). Other
+// panics come from the loader itself and are propagated.
+func useSveWrapgocSafe() (ok bool) {
+	defer func() {
+		r := recover()
+		if r == nil {
+			return
+		}
+		if _, isErrno := r.(syscall.Errno); !isErrno {
+			panic(r)
+		}
+	}()
+	useSveWrapgoc()
+	return true
+}
+
 func useSveWrapgoc() {
 	sve_wrapgoc.Use()
 	__GetByPath = sve_wrapgoc.F_get_by_path
@@ -438,16 +469,36 @@ func CpuDetect() bool {
 	return false
 }
 
+// sveVLCompatible reports whether the effective SVE vector length of the
+// calling thread matches the length the checked-in assembly was built for.
+// PR_SVE_GET_VL only reports the calling thread's length and it cannot be
+// re-checked per call, so this is a best-effort guard for the opt-in SVE path
+// only: applications that enable SVE must keep every thread that may execute
+// Sonic at VL 32 and must not change it after init (e.g. via
+// prctl(PR_SVE_SET_VL)). The system default in
+// /proc/sys/abi/sve_default_vector_length is not consulted: a thread's
+// effective length may differ from it.
+func sveVLCompatible() bool {
+	vl, ok := sveCurrentVL()
+	return ok && sveVLMatches(vl)
+}
+
 func init() {
-	if CpuDetect() {
-		UseSveWrapgoc = os.Getenv("SONIC_USE_SVE_WRAPGOC") == "1"
-		UseSveLinkname = os.Getenv("SONIC_USE_SVE_LINKNAME") == "1"
-	}
-	if UseSveWrapgoc {
-		useSveWrapgoc()
-	} else if UseSveLinkname {
+	sveInitCapable = CpuDetect() && sveVLCompatible()
+	sveInitMode = selectSveMode(sveInitCapable,
+		os.Getenv("SONIC_USE_SVE_WRAPGOC"), os.Getenv("SONIC_USE_SVE_LINKNAME"))
+	switch sveInitMode {
+	case sveModeWrapgoc:
+		if useSveWrapgocSafe() {
+			UseSveWrapgoc = true
+		} else {
+			sveWrapgocLoadDenied = true
+			useNeon()
+		}
+	case sveModeLinkname:
+		UseSveLinkname = true
 		useSveLinkname()
-	} else {
+	default:
 		useNeon()
 	}
 }

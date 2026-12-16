@@ -170,8 +170,17 @@ func (c *compiler) compileStructBody(vt reflect.Type) decFunc {
 	}
 	return &structDecoder{
 		fieldMap:   caching.NewFieldCache(fv),
-		fields:     entries,
+		slots:      makeSlots(entries),
 		structName: vt.Name(),
 		typ:        vt,
 	}
+}
+
+func makeSlots(entries []fieldEntry) []fieldSlot {
+	s := make([]fieldSlot, len(entries))
+	for i := range entries {
+		s[i].dec = entries[i].fieldDec
+		s[i].offset = entries[i].Path[0].Size
+	}
+	return s
 }

@@ -394,6 +394,25 @@ Sonic **不**确保支持所有环境，由于开发高性能代码的困难。�
 
 ## 注意事项
 
+### ARM64 SVE 加速
+
+在 ARM64 平台上，Sonic 默认使用 NEON 实现。SVE 实现按固定的 32 字节向量长度生成，而 `prctl(PR_SVE_GET_VL)` 只能读取调用线程实际生效的向量长度，无法确认所有可能执行 Sonic 的线程都保持一致，因此 SVE 实现需显式 opt-in，通过以下环境变量启用（进程启动时读取一次）：
+
+| 环境变量 | 取值 | 效果 |
+|---|---|---|
+| `SONIC_USE_SVE_WRAPGOC` | `1` | 启用 SVE wrapgoc 实现 |
+| `SONIC_USE_SVE_LINKNAME` | `1` | 启用 SVE linkname 实现 |
+
+opt-in 仅在 CPU 与向量长度检查通过后生效，否则保持 NEON。每个变量仅在严格取值为 `1` 时启用其对应实现，其他取值（包括 `0` 和空串）只会禁用该变量对应的实现；两个变量同时为 `1` 时以 `SONIC_USE_SVE_WRAPGOC` 为准。注意设置 `SONIC_USE_SVE_WRAPGOC=0` 并不会整体关闭 SVE：若环境中同时存在 `SONIC_USE_SVE_LINKNAME=1`，仍会启用 SVE linkname 实现。
+
+例如，启用 SVE：
+
+```bash
+SONIC_USE_SVE_WRAPGOC=1 go test ./...
+```
+
+仅当运行在鲲鹏 CPU（CPU part `0xd02`/`0xd06`）且包初始化时通过 `prctl(PR_SVE_GET_VL)` 读取到的实际向量长度为 32 字节时才启用 SVE。由于向量长度是按线程生效的，该检查只是针对初始化线程的尽力而为的保护：选择 opt-in 的应用需自行保证所有可能执行 Sonic 的线程保持统一的 32 字节 VL，且不要在初始化后通过 `prctl(PR_SVE_SET_VL)` 修改（新线程的 VL 继承规则由内核决定；`/proc/sys/abi/sve_default_vector_length` 的系统默认值可能与实际生效值不同）。启用 wrapgoc 实现还会在初始化时进行可执行内存映射，若运行环境禁止（如 SELinux `execmem`、严格的 seccomp），Sonic 会回退 NEON。上述变量仅控制原生 SIMD 实现；编码器默认使用 ARM64 JIT，设置 `SONIC_ENCODER_USE_VM` 为非空值可回退到 VM 编码器。
+
 ### 预热
 
 由于 Sonic 使用 [golang-asm](https://github.com/twitchyliquid64/golang-asm) 作为 JIT 汇编器，这个库并不适用于运行时编译，第一次运行一个大型模式可能会导致请求超时甚至进程内存溢出。为了更好地稳定性，我们建议在运行大型模式或在延迟敏感的应用中，在使用 `Marshal()/Unmarshal()` 前运行 `PretouchMany()`。
