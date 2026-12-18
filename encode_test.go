@@ -1226,3 +1226,26 @@ func TestMarshalInfOrNan(t *testing.T) {
 		assert.True(t, strings.Contains(err.Error(), "json: unsupported value: NaN or ±Infinite"))
 	}
 }
+
+func TestMarshalNegativeZero(t *testing.T) {
+	t.Parallel()
+	negZero := math.Copysign(0, -1)
+	for _, val := range []interface{}{
+		negZero,
+		float32(negZero),
+		struct {
+			F64 float64
+			F32 float32
+		}{negZero, float32(negZero)},
+		[]float64{negZero},
+	} {
+		sonicOut, sonicErr := ConfigStd.Marshal(val)
+		stdOut, stdErr := json.Marshal(val)
+		if sonicErr != nil || stdErr != nil {
+			t.Fatalf("Marshal(%T): sonic err %v, std err %v", val, sonicErr, stdErr)
+		}
+		if string(sonicOut) != string(stdOut) {
+			t.Errorf("Marshal(%T) = %s, want %s", val, sonicOut, stdOut)
+		}
+	}
+}
