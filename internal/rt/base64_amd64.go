@@ -9,7 +9,10 @@ import (
 )
 
 func DecodeBase64(raw []byte) ([]byte, error) {
-	ret := make([]byte, base64x.StdEncoding.DecodedLen(len(raw)))
+	// DecodedLen only counts whole four-character groups, but the decoder also
+	// accepts a trailing group of three characters such as "QQ=" and writes the
+	// byte it decodes to, so round the input length up to a whole group first.
+	ret := make([]byte, base64x.StdEncoding.DecodedLen(len(raw)+3))
 	n, err := base64x.StdEncoding.Decode(ret, raw)
 	if err != nil {
 		return nil, err
