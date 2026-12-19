@@ -1069,30 +1069,61 @@ func (self *Node) IndexPair(idx int) *Pair {
 	return self.skipIndexPair(idx)
 }
 
-func (self *Node) indexOrGet(idx int, key string) (*Node, int) {
-	if err := self.should(types.V_OBJECT); err != nil {
+// logicalPairIndex counts live pairs from the closer end of a sparse object.
+// The caller has already located the key at slot.
+func logicalPairIndex(pairs *linkedPairs, slot, live int) int {
+	if slot < pairs.size/2 {
+		idx := 0
+		for i := 0; i < slot; i++ {
+			if pairs.At(i).Value.Exists() {
+				idx++
+			}
+		}
+		return idx
+	}
+	idx := live - 1
+	for i := pairs.size - 1; i > slot; i-- {
+		if pairs.At(i).Value.Exists() {
+			idx--
+		}
+	}
+	return idx
+}
+
+func (node *Node) indexOrGet(idx int, key string, withIndex bool) (*Node, int) {
+	if err := node.should(types.V_OBJECT); err != nil {
 		return unwrapError(err), idx
 	}
 
-	pr := self.skipIndexPair(idx)
+	pr := node.skipIndexPair(idx)
 	if pr != nil && pr.Key == key {
 		return &pr.Value, idx
 	}
 
-	return self.skipKey(key)
+	// skipKey returns the storage slot used by Unset. Only callers that
+	// need an index have to translate that slot back to IndexPair order.
+	value, slot := node.skipKey(key)
+	if withIndex && slot > 0 && !node.isLazy() {
+		pairs := (*linkedPairs)(node.p)
+		if pairs.Len() != node.len() {
+			slot = logicalPairIndex(pairs, slot, node.len())
+		}
+	}
+	return value, slot
 }
 
 // IndexOrGet firstly use idx to index a value and check if its key matches
 // If not, then use the key to search value
 func (self *Node) IndexOrGet(idx int, key string) *Node {
-	node, _ := self.indexOrGet(idx, key)
+	node, _ := self.indexOrGet(idx, key, false)
 	return node
 }
 
 // IndexOrGetWithIdx attempts to retrieve a node by index and key, returning the node and its correct index.
 // If the key does not match at the given index, it searches by key and returns the node with its updated index.
+// The index skips unset pairs, just like IndexPair.
 func (self *Node) IndexOrGetWithIdx(idx int, key string) (*Node, int) {
-	return self.indexOrGet(idx, key)
+	return self.indexOrGet(idx, key, true)
 }
 
 /** Generic Value Converters **/
@@ -1485,6 +1516,9 @@ func (self *Node) should(t types.ValueType) error {
 }
 
 func (self *Node) nodeAt(i int) *Node {
+	if i < 0 {
+		return nil
+	}
 	var p *linkedNodes
 	if self.isLazy() {
 		_, stack := self.getParserAndArrayStack()
@@ -1509,6 +1543,9 @@ func (self *Node) nodeAt(i int) *Node {
 }
 
 func (self *Node) pairAt(i int) *Pair {
+	if i < 0 {
+		return nil
+	}
 	var p *linkedPairs
 	if self.isLazy() {
 		_, stack := self.getParserAndObjectStack()
