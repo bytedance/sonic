@@ -80,3 +80,34 @@ func TestIdent(t *testing.T) {
   "Age": 20
 }`, string(out))
 }
+
+func TestDecodeBase64Bounds(t *testing.T) {
+	// A trailing group of three characters such as "QQ=" decodes to one byte
+	// more than StdEncoding.DecodedLen counts, so the destination was a whole
+	// group short: the value came back with len > cap, and a one-byte result
+	// landed on the zero-size allocation shared by the whole process, which
+	// made separately decoded values alias each other.
+	for _, data := range []string{`"QQ="`, `"QUJDQQ="`, `"QUJDQUJDQQ="`} {
+		var v []byte
+		// base64x accepts the unpadded tail where encoding/base64 rejects it,
+		// so either answer is acceptable here.
+		if err := Unmarshal([]byte(data), &v); err == nil {
+			require.LessOrEqual(t, len(v), cap(v), data)
+		}
+	}
+
+	var first, second []byte
+	if err := Unmarshal([]byte(`"QQ="`), &first); err == nil {
+		require.NoError(t, Unmarshal([]byte(`"Qg="`), &second))
+		require.Equal(t, []byte("A"), first)
+		require.Equal(t, []byte("B"), second)
+	}
+
+	var obj struct {
+		B []byte `json:"b"`
+	}
+	if err := Unmarshal([]byte(`{"b":"QUJDQQ="}`), &obj); err == nil {
+		require.LessOrEqual(t, len(obj.B), cap(obj.B))
+		require.Equal(t, []byte("ABCA"), obj.B)
+	}
+}
