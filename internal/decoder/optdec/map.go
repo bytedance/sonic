@@ -8,6 +8,7 @@ import (
 	"unsafe"
 
 	"github.com/bytedance/sonic/internal/rt"
+	"github.com/bytedance/sonic/internal/utils"
 )
 
 /** Decoder for most common map types: map[string]interface{}, map[string]string **/
@@ -392,7 +393,7 @@ func decodeFloat32Key(dec *mapDecoder, raw string) (interface{}, error) {
 	if ret > math.MaxFloat32 || ret < -math.MaxFloat32 {
 		return nil, error_value(key, dec.mapType.Key.Pack())
 	}
-	return float32(ret), nil
+	return utils.Float32(key, ret), nil
 }
 
 func decodeFloat64Key(dec *mapDecoder, raw string) (interface{}, error) {
