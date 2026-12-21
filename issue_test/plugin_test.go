@@ -1,5 +1,4 @@
-//go:build (linux && !race) || (unix && !race)
-// +build linux,!race unix,!race
+//go:build !(riscv64 && go1.21) && ((linux && !race) || (unix && !race))
 
 /*
  * Copyright 2021 ByteDance Inc.

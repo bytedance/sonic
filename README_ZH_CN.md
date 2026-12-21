@@ -9,7 +9,8 @@
 - Go: 1.18~1.27
   - 注意：Go1.24.0 由于 [issue](https://github.com/golang/go/issues/71672) 不可用，请升级到更高 Go 版本，或添加编译选项 `--ldflags="-checklinkname=0"` 
 - OS: Linux / MacOS / Windows
-- CPU: AMD64 / (ARM64, 需要 Go1.20 以上）
+- CPU: AMD64 / ARM64（需要 Go 1.20+）/ RISC-V 64（需要 Go 1.26+ 且 `GORISCV64=rva22u64` 或 `rva23u64`；`go1.21+` 支持 `-tags=sonic_scalar` 纯 Go 标量核心）
+  - RISC-V 64 说明：`rva22u64` 启用标量 + Zbb 汇编，`rva23u64` 启用 RVV 1.0 向量内核；默认 `rva20u64`、Go `<1.21` 或 `-tags=sonic_compat` 回退至 `encoding/json`（如需标准库 `decoder.StreamDecoder.Token()` 请使用 `-tags=sonic_compat`）。
 
 ## 接口
 
