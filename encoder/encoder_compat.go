@@ -1,5 +1,4 @@
-//go:build (!amd64 && !arm64) || go1.28 || !go1.17 || (arm64 && !go1.20)
-// +build !amd64,!arm64 go1.28 !go1.17 arm64,!go1.20
+//go:build !(riscv64 && go1.21) && ((!amd64 && !arm64) || go1.28 || !go1.17 || (arm64 && !go1.20))
 
 /*
 * Copyright 2023 ByteDance Inc.
