@@ -17,10 +17,10 @@
 package caching
 
 import (
-	"strings"
 	"unsafe"
 
 	"github.com/bytedance/sonic/internal/rt"
+	"github.com/bytedance/sonic/internal/utils"
 )
 
 type FieldMap struct {
@@ -100,14 +100,14 @@ func (self *FieldMap) Set(name string, i int) {
 	s.Name = name
 
 	/* add the case-insensitive version, prefer the one with smaller field ID */
-	key := strings.ToLower(name)
+	key := utils.FoldName(name)
 	if v, ok := self.m[key]; !ok || i < v {
 		self.m[key] = i
 	}
 }
 
 func (self *FieldMap) GetCaseInsensitive(name string) int {
-	if i, ok := self.m[strings.ToLower(name)]; ok {
+	if i, ok := utils.LookupFolded(self.m, name); ok {
 		return i
 	} else {
 		return -1

@@ -229,14 +229,14 @@ func TestBuffered(t *testing.T) {
 	ee4 := d2.Decode(&v2)
 	assert.Equal(t, es4, ee4)
 	println(str[d1.InputOffset()-5 : d1.InputOffset()+5])
-	assert.Equal(t, d1.InputOffset(), d2.InputOffset()-1)
+	assert.Equal(t, d1.InputOffset(), d2.InputOffset())
 
 	require.Equal(t, d1.More(), d2.More())
 	es2 := d1.Decode(&v1)
 	ee2 := d2.Decode(&v2)
 	assert.Equal(t, es2, ee2)
 	println(str[d1.InputOffset()-5 : d1.InputOffset()+5])
-	assert.Equal(t, d1.InputOffset(), d2.InputOffset()-1)
+	assert.Equal(t, d1.InputOffset(), d2.InputOffset())
 }
 
 func BenchmarkDecodeStream_Std(b *testing.B) {
@@ -385,4 +385,68 @@ func BenchmarkDecodeStream_Sonic(b *testing.B) {
 			}
 		}
 	})
+}
+
+func TestStreamUnexpectedCloser(t *testing.T) {
+	for _, input := range []string{"]", " \n}"} {
+		d := NewStreamDecoder(strings.NewReader(input))
+		require.False(t, d.More())
+		var v interface{}
+		err := d.Decode(&v)
+		require.IsType(t, SyntaxError{}, err)
+		require.Equal(t, err, d.Decode(&v))
+	}
+}
+
+func TestStreamUnreadWhitespace(t *testing.T) {
+	for _, tail := range []string{"  tail", " \t\r\n", "  []"} {
+		d := NewStreamDecoder(strings.NewReader("{}" + tail))
+		var v interface{}
+		require.NoError(t, d.Decode(&v))
+		b, err := ioutil.ReadAll(d.Buffered())
+		require.NoError(t, err)
+		require.Equal(t, tail, string(b))
+		require.Equal(t, int64(2), d.InputOffset())
+		if tail == "  []" {
+			require.NoError(t, d.Decode(&v))
+			require.Equal(t, int64(6), d.InputOffset())
+		}
+	}
+}
+
+func TestBufferedSpaceAcrossReads(t *testing.T) {
+	for _, tail := range []string{"\n", " \t\r\n   ", "        ", strings.Repeat(" \t", 100)} {
+		r := io.MultiReader(strings.NewReader("{}"+tail), strings.NewReader("[]"))
+		d := NewStreamDecoder(r)
+		var v interface{}
+		require.NoError(t, d.Decode(&v))
+		saved := d.Buffered()
+		require.Equal(t, int64(2), d.InputOffset())
+		require.True(t, d.More())
+		b, err := ioutil.ReadAll(saved)
+		require.NoError(t, err)
+		require.Equal(t, tail, string(b))
+		require.Equal(t, int64(2+len(tail)), d.InputOffset())
+		require.NoError(t, d.Decode(&v))
+		require.Equal(t, int64(4+len(tail)), d.InputOffset())
+		require.Equal(t, io.EOF, d.Decode(&v))
+	}
+}
+
+func BenchmarkStreamWhitespace(b *testing.B) {
+	for _, tc := range []struct{ name, tail string }{
+		{"None", ""}, {"Newline", "\n"}, {"Mixed", "  \n"}, {"Long", strings.Repeat(" ", 32)},
+	} {
+		input := `{"ID":1}` + tc.tail
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				d := NewStreamDecoder(strings.NewReader(input))
+				var v struct{ ID int }
+				if err := d.Decode(&v); err != nil || v.ID != 1 {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
 }
