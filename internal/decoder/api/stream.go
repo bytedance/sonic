@@ -66,8 +66,21 @@ func NewStreamDecoder(r io.Reader) *StreamDecoder {
 // Either io error from underlying io.Reader (except io.EOF)
 // or syntax error from data will be recorded and stop subsequently decoding.
 func (self *StreamDecoder) Decode(val interface{}) (err error) {
-	// read more data into buf
-	if self.More() {
+	// read more data into buf.
+	// NOTICE: don't gate on More() here. More() stops at a leading ']' or '}'
+	// because it is not another element of the enclosing array or object, but it
+	// is still input and not a JSON value, so Decode has to reject it instead of
+	// reporting a clean end of the stream.
+	if c, perr := self.peek(); perr == nil {
+		if c == ']' || c == '}' {
+			self.err = SyntaxError{
+				Src:  string(self.buf),
+				Pos:  self.scanp,
+				Code: types.ERR_INVALID_CHAR,
+			}
+			self.setErr(self.err)
+			return self.err
+		}
 		var s = self.scanp
 	try_skip:
 		var e = len(self.buf)
@@ -81,6 +94,10 @@ func (self *StreamDecoder) Decode(val interface{}) (err error) {
 			if self.err == nil {
 				self.err = SyntaxError{e, self.s, types.ParsingError(-s), ""}
 				self.setErr(self.err)
+			} else if self.err == io.EOF {
+				// the bytes left over are not a complete JSON value, so a drained
+				// reader means truncated input rather than a clean end of the stream
+				self.setErr(io.ErrUnexpectedEOF)
 			}
 			return self.err
 		} else {
