@@ -19,10 +19,13 @@
 package sonic_fuzz
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
 	"log"
+	"math"
+	"math/big"
 	"os"
 	"runtime"
 	"runtime/debug"
@@ -49,23 +52,138 @@ type testFuzzCase struct {
 	newf func() interface{}
 }
 
+var (
+	// Case F64-LONG-OVF (see compatibility/catalog_test.go): 1712-digit mantissa
+	// with e-913 (~5.33e+798), which mathematically overflows IEEE-754 float64.
+	f64LongOvfNumber = "5" + strings.Repeat("3", 383) + "5" + strings.Repeat("3", 1327) + "e-913"
+
+	// Go < 1.27 stdlib strconv.ParseFloat truncates >800-digit integer mantissas
+	// in its fixed decimal buffer and misclassifies such float64 overflows as finite.
+	stdHasParseFloat800Bug = func() bool {
+		_, err := strconv.ParseFloat(f64LongOvfNumber, 64)
+		return !errors.Is(err, strconv.ErrRange)
+	}()
+)
+
+// isStdlibTruncatedFloat64OverflowMismatch reports whether an encoding/json
+// success vs. Sonic error mismatch is caused by Go < 1.27 strconv.ParseFloat
+// truncating a >800-digit JSON number whose exact mathematical value overflows
+// IEEE-754 float64.
+func isStdlibTruncatedFloat64OverflowMismatch(data []byte, jerr, serr error) bool {
+	if jerr != nil || serr == nil || !stdHasParseFloat800Bug || sonic.APIKind != sonic.UseSonicJSON || len(data) <= 800 {
+		return false
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		num, ok := tok.(json.Number)
+		if !ok || len(num) <= 800 {
+			continue
+		}
+		s := string(num)
+		if _, perr := strconv.ParseFloat(s, 64); !errors.Is(perr, strconv.ErrRange) && exactFloat64Overflows(s) {
+			return true
+		}
+	}
+}
+
+// exactFloat64Overflows reports whether a valid JSON number token s rounds to
+// ±Inf under IEEE-754 round-to-nearest-even float64 conversion.
+func exactFloat64Overflows(s string) bool {
+	if strings.HasPrefix(s, "-") || strings.HasPrefix(s, "+") {
+		s = s[1:]
+	}
+	mant := s
+	expStr := ""
+	if idx := strings.IndexAny(s, "eE"); idx >= 0 {
+		mant = s[:idx]
+		expStr = s[idx+1:]
+	}
+
+	sawDot := false
+	sawNonZero := false
+	dp := 0
+	var sig []byte
+	for i := 0; i < len(mant); i++ {
+		c := mant[i]
+		if c == '.' {
+			sawDot = true
+			continue
+		}
+		if !sawNonZero {
+			if c == '0' {
+				if sawDot {
+					dp--
+				}
+				continue
+			}
+			sawNonZero = true
+		}
+		sig = append(sig, c)
+		if !sawDot {
+			dp++
+		}
+	}
+	if !sawNonZero {
+		return false
+	}
+	for len(sig) > 1 && sig[len(sig)-1] == '0' {
+		sig = sig[:len(sig)-1]
+	}
+
+	exp := 0
+	if expStr != "" {
+		expSign := 1
+		if expStr[0] == '+' {
+			expStr = expStr[1:]
+		} else if expStr[0] == '-' {
+			expSign = -1
+			expStr = expStr[1:]
+		}
+		limit := len(mant) + 1024
+		for i := 0; i < len(expStr); i++ {
+			c := expStr[i]
+			if c < '0' || c > '9' {
+				return false
+			}
+			if exp < limit {
+				exp = exp*10 + int(c-'0')
+			}
+		}
+		exp *= expSign
+	}
+
+	// Since 0.1 <= 0.<sig> < 1.0, magnitude is in [10^(totalDP-1), 10^totalDP).
+	// The IEEE-754 float64 overflow boundary (2^54 - 1) * 2^970 is an integer in [10^308, 10^309).
+	totalDP := dp + exp
+	if totalDP > 309 {
+		return true
+	}
+	if totalDP < 309 {
+		return false
+	}
+	if len(sig) > 320 {
+		sig = append(sig[:320], '1')
+	}
+	r, ok := new(big.Rat).SetString("0." + string(sig) + "e+309")
+	if !ok {
+		return false
+	}
+	f, _ := r.Float64()
+	return math.IsInf(f, 0)
+}
+
 func testJson(t *testing.T, data []byte, newf func() interface{}) {
 	jv := newf()
 	jerr := json.Unmarshal(data, jv)
 	sv := newf()
 	serr := sonic.Unmarshal(data, sv)
-	// Case F64-LONG-OVF (see compatibility/catalog_test.go): Go < 1.27 stdlib
-	// strconv.ParseFloat truncates >800-digit mantissas and misclassifies mathematical
-	// float64 overflow (e.g. 1712-digit 533...e-913 == ~5.33e+798) as finite, whereas
-	// Go 1.27+ stdlib and Native/Scalar Sonic (UseSonicJSON) report range overflow.
-	if trimmed := strings.TrimSpace(string(data)); strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
-		inner := strings.TrimSpace(trimmed[1 : len(trimmed)-1])
-		if len(inner) > 850 && !strings.ContainsAny(inner, ",{}[]\"") {
-			if _, perr := strconv.ParseFloat(inner, 64); !errors.Is(perr, strconv.ErrRange) && jerr == nil && sonic.APIKind == sonic.UseSonicJSON {
-				require.Error(t, serr)
-				return
-			}
-		}
+	if isStdlibTruncatedFloat64OverflowMismatch(data, jerr, serr) {
+		return
 	}
 	require.Equal(t, jerr == nil, serr == nil)
 	spew.Dump(jv, sv)
@@ -151,9 +269,45 @@ var testFuzzCases = []testFuzzCase{
 		newf: func() interface{} { return new([]interface{}) },
 	},
 	{
+		data: []byte("[1." + strings.Repeat("0", 900) + "]"),
+		newf: func() interface{} { return new(interface{}) },
+	},
+	{
 		data: []byte("10000000000000000000"),
 		newf: func() interface{} { return new(uint64) },
 	},
+}
+
+func TestLongFloatParity(t *testing.T) {
+	finiteCases := [][]byte{
+		[]byte("[1." + strings.Repeat("0", 900) + "]"),
+		[]byte("[-1." + strings.Repeat("0", 900) + "]"),
+		[]byte("[0." + strings.Repeat("0", 900) + "1]"),
+		[]byte("[1.7976931348623157" + strings.Repeat("0", 900) + "e+308]"),
+	}
+	for _, data := range finiteCases {
+		var jv, sv interface{}
+		require.NoError(t, json.Unmarshal(data, &jv))
+		require.NoError(t, sonic.Unmarshal(data, &sv))
+		require.Equal(t, jv, sv)
+		testJson(t, data, func() interface{} { return new(interface{}) })
+		fuzzMain(t, data)
+	}
+
+	// Verify exactFloat64Overflows distinguishes finite vs overflowing >800-digit tokens.
+	require.False(t, exactFloat64Overflows("1."+strings.Repeat("0", 900)))
+	require.False(t, exactFloat64Overflows("1"+strings.Repeat("0", 900)+"e-900"))
+	require.False(t, exactFloat64Overflows("17976931348623157"+strings.Repeat("0", 850)+"e-558"))
+	require.True(t, exactFloat64Overflows("17976931348623159"+strings.Repeat("0", 850)+"e-558"))
+	require.True(t, exactFloat64Overflows(f64LongOvfNumber))
+
+	ovfJSON := []byte("[" + f64LongOvfNumber + "]")
+	if sonic.APIKind == sonic.UseSonicJSON {
+		var sv []interface{}
+		require.Error(t, sonic.Unmarshal(ovfJSON, &sv))
+	}
+	testJson(t, ovfJSON, func() interface{} { return new([]interface{}) })
+	fuzzMain(t, ovfJSON)
 }
 
 // Used for debug failed fuzz corpus
@@ -214,6 +368,9 @@ func fuzzMain(t *testing.T, data []byte) {
 		var jv = typ()
 		serr := target.Unmarshal(data, sv)
 		jerr := json.Unmarshal(data, jv)
+		if isStdlibTruncatedFloat64OverflowMismatch(data, jerr, serr) {
+			continue
+		}
 		require.Equal(t, serr != nil, jerr != nil,
 			dump(data, jv, jerr, sv, serr))
 		if jerr != nil {
