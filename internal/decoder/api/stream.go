@@ -97,9 +97,8 @@ func (self *StreamDecoder) Decode(val interface{}) (err error) {
 		}
 
 		self.scanp = e
-		_, empty := self.scan()
-		if empty {
-			// no remain valid bytes, thus we just recycle buffer
+		// Leave whitespace after the value for Buffered and InputOffset.
+		if e == len(self.buf) {
 			mem := self.buf
 			self.buf = nil
 			freeBytes(mem)
@@ -111,6 +110,9 @@ func (self *StreamDecoder) Decode(val interface{}) (err error) {
 
 		self.scanned += int64(self.scanp)
 		self.scanp = 0
+	} else if self.err == nil {
+		// More stops at a closing delimiter, but Decode requires a value.
+		self.setErr(SyntaxError{Src: string(self.buf), Pos: self.scanp, Code: types.ERR_INVALID_CHAR})
 	}
 
 	return self.err
