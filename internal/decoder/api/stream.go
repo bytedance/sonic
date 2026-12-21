@@ -39,6 +39,9 @@ type StreamDecoder struct {
 	scanp   int
 	scanned int64
 	err     error
+	// Keep short whitespace suffixes without holding the pooled read buffer.
+	space      [7]byte
+	savedSpace bool
 	Decoder
 }
 
@@ -96,19 +99,21 @@ func (self *StreamDecoder) Decode(val interface{}) (err error) {
 			return
 		}
 
-		self.scanp = e
-		// Leave whitespace after the value for Buffered and InputOffset.
-		if e == len(self.buf) {
+		// Keep Buffered at the exact value boundary. A whitespace-only
+		// suffix need not keep the entire pooled read buffer alive.
+		tail := self.buf[e:]
+		if len(tail) == 0 || onlySpace(tail) {
 			mem := self.buf
 			self.buf = nil
+			if len(tail) != 0 {
+				self.buf = append(self.space[:0], tail...)
+				self.savedSpace = true
+			}
 			freeBytes(mem)
 		} else {
-			// remain undecoded bytes, move them onto head
-			n := copy(self.buf, self.buf[self.scanp:])
-			self.buf = self.buf[:n]
+			self.buf = self.buf[:copy(self.buf, tail)]
 		}
-
-		self.scanned += int64(self.scanp)
+		self.scanned += int64(e)
 		self.scanp = 0
 	} else if self.err == nil {
 		// More stops at a closing delimiter, but Decode requires a value.
@@ -116,6 +121,15 @@ func (self *StreamDecoder) Decode(val interface{}) (err error) {
 	}
 
 	return self.err
+}
+
+func onlySpace(tail []byte) bool {
+	for _, c := range tail {
+		if !utils.IsSpace(c) {
+			return false
+		}
+	}
+	return true
 }
 
 // InputOffset returns the input stream byte offset of the current decoder position.
@@ -179,6 +193,12 @@ func (self *StreamDecoder) setErr(err error) {
 }
 
 func (self *StreamDecoder) peek() (byte, error) {
+	if self.savedSpace {
+		// This slice belongs to the decoder, never to bufPool.
+		self.scanned += int64(len(self.buf))
+		self.buf = nil
+		self.savedSpace = false
+	}
 	var err error
 	for {
 		c, empty := self.scan()

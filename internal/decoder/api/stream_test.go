@@ -413,3 +413,40 @@ func TestStreamUnreadWhitespace(t *testing.T) {
 		}
 	}
 }
+
+func TestBufferedSpaceAcrossReads(t *testing.T) {
+	for _, tail := range []string{"\n", " \t\r\n   ", "        ", strings.Repeat(" \t", 100)} {
+		r := io.MultiReader(strings.NewReader("{}"+tail), strings.NewReader("[]"))
+		d := NewStreamDecoder(r)
+		var v interface{}
+		require.NoError(t, d.Decode(&v))
+		saved := d.Buffered()
+		require.Equal(t, int64(2), d.InputOffset())
+		require.True(t, d.More())
+		b, err := ioutil.ReadAll(saved)
+		require.NoError(t, err)
+		require.Equal(t, tail, string(b))
+		require.Equal(t, int64(2+len(tail)), d.InputOffset())
+		require.NoError(t, d.Decode(&v))
+		require.Equal(t, int64(4+len(tail)), d.InputOffset())
+		require.Equal(t, io.EOF, d.Decode(&v))
+	}
+}
+
+func BenchmarkStreamWhitespace(b *testing.B) {
+	for _, tc := range []struct{ name, tail string }{
+		{"None", ""}, {"Newline", "\n"}, {"Mixed", "  \n"}, {"Long", strings.Repeat(" ", 32)},
+	} {
+		input := `{"ID":1}` + tc.tail
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				d := NewStreamDecoder(strings.NewReader(input))
+				var v struct{ ID int }
+				if err := d.Decode(&v); err != nil || v.ID != 1 {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}

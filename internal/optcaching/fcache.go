@@ -47,7 +47,7 @@ func (f *FieldCache) Get(name string, caseSensitive bool) int {
 		return idx
 	}
 	if !caseSensitive {
-		if idx, ok := f.caseInsensitive[utils.FoldName(name)]; ok {
+		if idx, ok := utils.LookupFolded(f.caseInsensitive, name); ok {
 			return idx
 		}
 	}

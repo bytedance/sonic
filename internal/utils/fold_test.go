@@ -20,3 +20,26 @@ func TestFoldName(t *testing.T) {
 		}
 	}
 }
+
+func TestLookupFolded(t *testing.T) {
+	for _, name := range []string{"", "UserID", "abcΣς", "字段", "ſΣK", "µ", "\xff", strings.Repeat("A", 64), strings.Repeat("K", 65), strings.Repeat("a", 63) + "\xff"} {
+		index := map[string]int{FoldName(name): 1}
+		if i, ok := LookupFolded(index, name); !ok || i != 1 {
+			t.Errorf("missed %q", name)
+		}
+	}
+}
+
+func BenchmarkLookupFolded(b *testing.B) {
+	index := map[string]int{"userid": 1, "字段": 1}
+	for _, name := range []string{"userid", "USERID", "userId", "uſerID", "字段"} {
+		b.Run(name, func(b *testing.B) {
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				if id, ok := LookupFolded(index, name); !ok || id != 1 {
+					b.Fatal(name)
+				}
+			}
+		})
+	}
+}

@@ -107,7 +107,7 @@ func (self *FieldMap) Set(name string, i int) {
 }
 
 func (self *FieldMap) GetCaseInsensitive(name string) int {
-	if i, ok := self.m[utils.FoldName(name)]; ok {
+	if i, ok := utils.LookupFolded(self.m, name); ok {
 		return i
 	} else {
 		return -1
