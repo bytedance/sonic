@@ -112,6 +112,44 @@ func (er *ErrReader) Read(p []byte) (int, error) {
 	return n, nil
 }
 
+func TestDecodeNotAValue(t *testing.T) {
+	var qs = []string{
+		`}`,
+		`]`,
+		"  ]  ",
+		"\t}",
+		`}{"a":1}`,
+		`]null`,
+		`,`,
+		`x`,
+		`nul`,
+		`{"a":`,
+	}
+
+	for _, q := range qs {
+		var v1, v2 interface{}
+		var d1 = json.NewDecoder(strings.NewReader(q))
+		var d2 = NewStreamDecoder(strings.NewReader(q))
+		require.Errorf(t, d1.Decode(&v1), "std accepted %q", q)
+		var ee = d2.Decode(&v2)
+		require.Errorf(t, ee, "sonic accepted %q", q)
+		require.NotEqualf(t, io.EOF, ee, "sonic reported %q as the end of the stream", q)
+		require.Equal(t, v1, v2)
+	}
+
+	// the same after a value has already been decoded
+	var v1, v2 interface{}
+	var d1 = json.NewDecoder(strings.NewReader(`{"a":1}]`))
+	var d2 = NewStreamDecoder(strings.NewReader(`{"a":1}]`))
+	require.Nil(t, d1.Decode(&v1))
+	require.Nil(t, d2.Decode(&v2))
+	require.Equal(t, v1, v2)
+	require.NotNil(t, d1.Decode(&v1))
+	var ee = d2.Decode(&v2)
+	require.NotNil(t, ee)
+	require.NotEqual(t, io.EOF, ee)
+}
+
 func TestDecodeEmpty(t *testing.T) {
 	var str = ``
 	var r1 = strings.NewReader(str)
