@@ -4,15 +4,22 @@
 package rt
 
 import (
+	"encoding/base64"
 	"github.com/cloudwego/base64x"
 	_ "unsafe"
 )
 
 func DecodeBase64(raw []byte) ([]byte, error) {
-	ret := make([]byte, base64x.StdEncoding.DecodedLen(len(raw)))
+	// Use the upper bound (len+3)/4*3 rather than base64x.DecodedLen (which
+	// historically returned n/4*3 and under-counted 4k+3 short padded tails).
+	size := int((uint(len(raw)) + 3) / 4 * 3)
+	ret := make([]byte, size)
 	n, err := base64x.StdEncoding.Decode(ret, raw)
 	if err != nil {
 		return nil, err
+	}
+	if n < 0 || n > len(ret) {
+		return nil, base64.CorruptInputError(len(raw))
 	}
 	return ret[:n], nil
 }
