@@ -12,7 +12,7 @@ import (
 func DecodeBase64(raw []byte) ([]byte, error) {
 	// Use the upper bound (len+3)/4*3 rather than base64x.DecodedLen (which
 	// historically returned n/4*3 and under-counted 4k+3 short padded tails).
-	size := (len(raw) + 3) / 4 * 3
+	size := int((uint(len(raw)) + 3) / 4 * 3)
 	ret := make([]byte, size)
 	n, err := base64x.StdEncoding.Decode(ret, raw)
 	if err != nil {

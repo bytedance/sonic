@@ -48,14 +48,29 @@ func TestDecodeBase64ShortPaddedTailNoOverflow(t *testing.T) {
 			if len(p.J) > cap(p.J) {
 				t.Fatalf("input %s: returned slice len(%d) > cap(%d) (err=%v)", tc.name, len(p.J), cap(p.J), err)
 			}
-			// Touch the full slice to ensure no out-of-bounds panic or heap corruption.
+			// Read all decoded bytes via a non-trivial reduction to ensure no OOB or corruption.
 			if err == nil {
-				for i := range p.J {
-					_ = p.J[i]
+				var sum byte
+				for _, b := range p.J {
+					sum ^= b
 				}
+				_ = sum
 			}
 		})
 	}
+
+	t.Run("invalid_chars_rejected", func(t *testing.T) {
+		for _, raw := range []string{"!!!!", "QUJ!", "====="} {
+			var p payload
+			err := sonic.Unmarshal([]byte(fmt.Sprintf(`{"j":"%s"}`, raw)), &p)
+			if err == nil {
+				t.Fatalf("Unmarshal(%q): expected error, got %q", raw, p.J)
+			}
+			if len(p.J) != 0 || len(p.J) > cap(p.J) {
+				t.Fatalf("Unmarshal(%q): invalid slice state on error len=%d cap=%d", raw, len(p.J), cap(p.J))
+			}
+		}
+	})
 }
 
 func TestDecodeBase64ValidSlices(t *testing.T) {

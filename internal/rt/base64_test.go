@@ -39,6 +39,16 @@ func TestDecodeBase64ShortPaddedTailBounds(t *testing.T) {
 			t.Fatalf("DecodeBase64(%q): len(%d) > cap(%d)", tc, len(ret), cap(ret))
 		}
 	}
+
+	for _, invalid := range []string{"!!!!", "QUJ!", "====="} {
+		ret, err := DecodeBase64([]byte(invalid))
+		if err == nil {
+			t.Fatalf("DecodeBase64(%q): expected error, got %q", invalid, ret)
+		}
+		if ret != nil {
+			t.Fatalf("DecodeBase64(%q): expected nil slice on error, got len=%d", invalid, len(ret))
+		}
+	}
 }
 
 func TestDecodeBase64ValidInputs(t *testing.T) {
