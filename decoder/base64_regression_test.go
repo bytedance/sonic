@@ -17,6 +17,7 @@
 package decoder_test
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
 	"testing"
@@ -32,12 +33,13 @@ func TestDecodeBase64ShortPaddedTailNoOverflow(t *testing.T) {
 	cases := []struct {
 		name string
 		raw  string
+		want []byte // expected decoded bytes on legacy base64x v0.1.6 if accepted
 	}{
-		{"3chars", "AB="},
-		{"7chars", "QUJD/w="},
-		{"7chars_newline", `QUJD/w=\n`},
-		{"67chars", strings.Repeat("QUJD", 16) + "/w="},
-		{"32771chars", strings.Repeat("QUJD", 8192) + "/w="},
+		{"3chars", "AB=", []byte{0x00}},
+		{"7chars", "QUJD/w=", []byte{'A', 'B', 'C', 0xff}},
+		{"7chars_newline", `QUJD/w=\n`, []byte{'A', 'B', 'C', 0xff}},
+		{"67chars", strings.Repeat("QUJD", 16) + "/w=", append(bytes.Repeat([]byte("ABC"), 16), 0xff)},
+		{"32771chars", strings.Repeat("QUJD", 8192) + "/w=", append(bytes.Repeat([]byte("ABC"), 8192), 0xff)},
 	}
 
 	for _, tc := range cases {
@@ -48,13 +50,14 @@ func TestDecodeBase64ShortPaddedTailNoOverflow(t *testing.T) {
 			if len(p.J) > cap(p.J) {
 				t.Fatalf("input %s: returned slice len(%d) > cap(%d) (err=%v)", tc.name, len(p.J), cap(p.J), err)
 			}
-			// Read all decoded bytes via a non-trivial reduction to ensure no OOB or corruption.
-			if err == nil {
-				var sum byte
-				for _, b := range p.J {
-					sum ^= b
+			if err != nil {
+				if len(p.J) != 0 {
+					t.Fatalf("input %s: error return left non-empty slice len=%d", tc.name, len(p.J))
 				}
-				_ = sum
+				return
+			}
+			if !bytes.Equal(p.J, tc.want) {
+				t.Fatalf("input %s: decoded bytes mismatch: got len=%d, want len=%d", tc.name, len(p.J), len(tc.want))
 			}
 		})
 	}
