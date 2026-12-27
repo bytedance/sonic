@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"unsafe"
@@ -562,6 +563,29 @@ func (self *Node) String() (string, error) {
 	default:
 		return "", ErrUnsupportType
 	}
+}
+
+// CopyString performs the same conversion as String, but the result does not
+// retain the node's backing data. Use it to keep a small field from a large
+// document after dropping the node.
+func (node *Node) CopyString() (string, error) {
+	value, err := node.String()
+	if err != nil {
+		return "", err
+	}
+
+	// String may borrow both string contents and the original number literal.
+	// Formatted scalars and boolean constants are already independent.
+	switch node.t {
+	case types.V_STRING, _V_NUMBER:
+		return strings.Clone(value), nil
+	case _V_ANY:
+		switch node.packAny().(type) {
+		case string, json.Number:
+			return strings.Clone(value), nil
+		}
+	}
+	return value, nil
 }
 
 // StrictString returns string value (unescaped), including V_STRING, V_ANY of string.

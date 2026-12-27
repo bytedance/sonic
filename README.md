@@ -283,6 +283,23 @@ sub := root.Get("key3").Index(2).Int64() // == 3
 
 **Tip**: since `Index()` uses offset to locate data, which is much faster than scanning like `Get()`, we suggest you use it as much as possible. And sonic also provides another API `IndexOrGet()` to underlying use offset as well as ensure the key is matched.
 
+#### Keeping a field from a large document
+
+`String()` can return a view into the node's storage, including the original
+text of a JSON number. Use `CopyString()` when a field needs to outlive its
+parent. It follows the same conversion and error rules as `String()`.
+
+```go
+func cachedName(input string) (string, error) {
+    // Even a copied parent can hold a large subtree.
+    parent, err := sonic.GetCopyFromString(input, "data")
+    if err != nil {
+        return "", err
+    }
+    return parent.GetByPath("user", "name").CopyString()
+}
+```
+
 #### SearchOption
 
 `Searcher` provides some options for user to meet different needs:
