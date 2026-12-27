@@ -74,10 +74,14 @@ func NewStreamDecoder(r io.Reader) *StreamDecoder {
 // or syntax error from data will be recorded and stop subsequently decoding.
 func (self *StreamDecoder) Decode(val interface{}) (err error) {
 	if self.err != nil {
+		if !self.detached && self.buf != nil {
+			self.detachTail(self.scanp)
+		}
 		return self.err
 	}
 	pos, c, err := self.peek()
 	if err != nil {
+		self.setErr(err)
 		return err
 	}
 	switch c {
@@ -134,7 +138,7 @@ func (self *StreamDecoder) Decode(val interface{}) (err error) {
 	}
 
 	// Keep Buffered at the exact value boundary. A short whitespace-only
-	// suffix fits inline so the pooled read buffer can be recycled without copying.
+	// suffix fits inline so the pooled read buffer can be recycled without allocating a separate slice.
 	tail := self.buf[e:]
 	if len(tail) == 0 || (len(tail) <= len(self.space) && onlySpace(tail)) {
 		self.detachTail(e)
@@ -206,6 +210,12 @@ func (self *StreamDecoder) More() bool {
 	}
 	pos, c, err := self.peek()
 	if err != nil {
+		// Preserve buffered unread bytes in place so an earlier Buffered()
+		// reader stays valid until the next Decode call.
+		self.err = err
+		if len(self.buf) == 0 {
+			self.detachTail(0)
+		}
 		return false
 	}
 	self.scanp = pos
@@ -236,10 +246,6 @@ func (self *StreamDecoder) readFromReader() (int, error) {
 }
 
 func (self *StreamDecoder) readMore() bool {
-	if self.err != nil {
-		return false
-	}
-
 	for {
 		// Grow buffer if not large enough.
 		l := len(self.buf)
@@ -314,22 +320,17 @@ func (self *StreamDecoder) peek() (int, byte, error) {
 		}
 		// buffer has been scanned, now report any error
 		if err != nil {
-			self.setErr(err)
 			return 0, 0, err
 		}
-		pos -= self.scanp
 		err = self.refill()
 	}
 }
 
 func (self *StreamDecoder) refill() error {
-	// Make room to read more into the buffer.
-	// First slide down data already consumed, restoring a pooled buffer if detached.
+	// Make room to read more into the buffer, restoring a pooled buffer if detached.
 	needRealloc := true
 	if self.detached {
-		tail := self.buf[self.scanp:]
-		self.scanned += int64(self.scanp)
-		self.scanp = 0
+		tail := self.buf
 		buf := bufPool.Get().([]byte)
 		if cap(buf) < len(tail) {
 			freeBytes(buf)
@@ -341,11 +342,6 @@ func (self *StreamDecoder) refill() error {
 		}
 		self.buf = buf
 		self.detached = false
-	} else if self.scanp > 0 {
-		self.scanned += int64(self.scanp)
-		n := copy(self.buf, self.buf[self.scanp:])
-		self.buf = self.buf[:n]
-		self.scanp = 0
 	}
 
 	// Grow buffer if not large enough.

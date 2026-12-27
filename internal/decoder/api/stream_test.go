@@ -23,6 +23,7 @@ import (
 	"io/ioutil"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/bytedance/sonic/option"
 	"github.com/stretchr/testify/assert"
@@ -387,6 +388,14 @@ func BenchmarkDecodeStream_Sonic(b *testing.B) {
 	})
 }
 
+func assertStreamState(t *testing.T, d *StreamDecoder, wantOffset int64, wantBuf string) {
+	t.Helper()
+	require.Equal(t, wantOffset, d.InputOffset())
+	b, err := ioutil.ReadAll(d.Buffered())
+	require.NoError(t, err)
+	require.Equal(t, wantBuf, string(b))
+}
+
 func TestStreamUnexpectedCloser(t *testing.T) {
 	cases := []struct {
 		input  string
@@ -402,34 +411,21 @@ func TestStreamUnexpectedCloser(t *testing.T) {
 		// Explicit More() followed by Decode() commits leading whitespace.
 		d := NewStreamDecoder(strings.NewReader(tc.input))
 		require.False(t, d.More())
-		require.Equal(t, tc.offset, d.InputOffset())
-		b, err := ioutil.ReadAll(d.Buffered())
-		require.NoError(t, err)
-		require.Equal(t, tc.buf, string(b))
+		assertStreamState(t, d, tc.offset, tc.buf)
 
 		var v interface{}
-		err = d.Decode(&v)
+		err := d.Decode(&v)
 		require.IsType(t, SyntaxError{}, err)
-		require.Equal(t, tc.offset, d.InputOffset())
-		b, rerr := ioutil.ReadAll(d.Buffered())
-		require.NoError(t, rerr)
-		require.Equal(t, tc.buf, string(b))
+		assertStreamState(t, d, tc.offset, tc.buf)
 
 		require.False(t, d.More())
 		require.Equal(t, err, d.Decode(&v))
-		require.Equal(t, tc.offset, d.InputOffset())
-		b, rerr = ioutil.ReadAll(d.Buffered())
-		require.NoError(t, rerr)
-		require.Equal(t, tc.buf, string(b))
+		assertStreamState(t, d, tc.offset, tc.buf)
 
 		// Direct Decode() without More() preserves leading whitespace and offset 0.
 		d2 := NewStreamDecoder(strings.NewReader(tc.input))
-		err2 := d2.Decode(&v)
-		require.IsType(t, SyntaxError{}, err2)
-		require.Equal(t, int64(0), d2.InputOffset())
-		b2, rerr := ioutil.ReadAll(d2.Buffered())
-		require.NoError(t, rerr)
-		require.Equal(t, tc.input, string(b2))
+		require.IsType(t, SyntaxError{}, d2.Decode(&v))
+		assertStreamState(t, d2, 0, tc.input)
 	}
 }
 
@@ -437,40 +433,22 @@ func TestStreamChunkedErrors(t *testing.T) {
 	t.Run("chunked_syntax_error", func(t *testing.T) {
 		d := NewStreamDecoder(io.MultiReader(strings.NewReader(`{"x":`), strings.NewReader(`}`)))
 		var v interface{}
-		err := d.Decode(&v)
-		require.Error(t, err)
-		require.Equal(t, int64(0), d.InputOffset())
-		b, rerr := ioutil.ReadAll(d.Buffered())
-		require.NoError(t, rerr)
-		require.Equal(t, `{"x":}`, string(b))
+		require.Error(t, d.Decode(&v))
+		assertStreamState(t, d, 0, `{"x":}`)
 	})
 	t.Run("truncated_eof", func(t *testing.T) {
 		d := NewStreamDecoder(strings.NewReader(`{"x":`))
 		var v interface{}
 		require.Equal(t, io.ErrUnexpectedEOF, d.Decode(&v))
-		require.Equal(t, int64(0), d.InputOffset())
-		b, rerr := ioutil.ReadAll(d.Buffered())
-		require.NoError(t, rerr)
-		require.Equal(t, `{"x":`, string(b))
+		assertStreamState(t, d, 0, `{"x":`)
 	})
 	t.Run("reader_error", func(t *testing.T) {
 		boom := io.ErrClosedPipe
-		d := NewStreamDecoder(io.MultiReader(strings.NewReader(`{"x":`), errReader{err: boom}))
+		d := NewStreamDecoder(io.MultiReader(strings.NewReader(`{"x":`), iotest.ErrReader(boom)))
 		var v interface{}
 		require.Equal(t, boom, d.Decode(&v))
-		require.Equal(t, int64(0), d.InputOffset())
-		b, rerr := ioutil.ReadAll(d.Buffered())
-		require.NoError(t, rerr)
-		require.Equal(t, `{"x":`, string(b))
+		assertStreamState(t, d, 0, `{"x":`)
 	})
-}
-
-type errReader struct {
-	err error
-}
-
-func (e errReader) Read([]byte) (int, error) {
-	return 0, e.err
 }
 
 func TestStreamTrailingWhitespaceEOF(t *testing.T) {
@@ -496,16 +474,10 @@ func TestStreamTrailingWhitespaceEOF(t *testing.T) {
 			require.Equal(t, int64(2), d.InputOffset())
 
 			require.False(t, d.More())
-			require.Equal(t, int64(2), d.InputOffset())
-			b, err := ioutil.ReadAll(d.Buffered())
-			require.NoError(t, err)
-			require.Equal(t, tc.want, string(b))
+			assertStreamState(t, d, 2, tc.want)
 
 			require.Equal(t, io.EOF, d.Decode(&v))
-			require.Equal(t, int64(2), d.InputOffset())
-			b, err = ioutil.ReadAll(d.Buffered())
-			require.NoError(t, err)
-			require.Equal(t, tc.want, string(b))
+			assertStreamState(t, d, 2, tc.want)
 		})
 	}
 }
@@ -515,10 +487,7 @@ func TestStreamUnreadWhitespace(t *testing.T) {
 		d := NewStreamDecoder(strings.NewReader("{}" + tail))
 		var v interface{}
 		require.NoError(t, d.Decode(&v))
-		b, err := ioutil.ReadAll(d.Buffered())
-		require.NoError(t, err)
-		require.Equal(t, tail, string(b))
-		require.Equal(t, int64(2), d.InputOffset())
+		assertStreamState(t, d, 2, tail)
 		if tail == "  []" {
 			require.NoError(t, d.Decode(&v))
 			require.Equal(t, int64(6), d.InputOffset())
@@ -542,6 +511,39 @@ func TestBufferedSpaceAcrossReads(t *testing.T) {
 		require.NoError(t, d.Decode(&v))
 		require.Equal(t, int64(4+len(tail)), d.InputOffset())
 		require.Equal(t, io.EOF, d.Decode(&v))
+	}
+
+	// More() hitting EOF or a reader error must not recycle the backing buffer
+	// referenced by a prior Buffered() reader before the next Decode() call.
+	for _, tc := range []struct {
+		name    string
+		tailErr error
+	}{
+		{"eof", io.EOF},
+		{"reader_err", io.ErrClosedPipe},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tail := strings.Repeat(" ", 16)
+			var r io.Reader = strings.NewReader("{}" + tail)
+			if tc.tailErr != io.EOF {
+				r = io.MultiReader(r, iotest.ErrReader(tc.tailErr))
+			}
+			d := NewStreamDecoder(r)
+			var v interface{}
+			require.NoError(t, d.Decode(&v))
+			saved := d.Buffered()
+			require.False(t, d.More())
+
+			// Churn bufPool with another decoder to detect premature buffer reuse.
+			other := NewStreamDecoder(strings.NewReader(`{"overwrite":"` + strings.Repeat("Z", 64) + `"}`))
+			require.NoError(t, other.Decode(&v))
+
+			b, err := ioutil.ReadAll(saved)
+			require.NoError(t, err)
+			require.Equal(t, tail, string(b))
+			require.Equal(t, tc.tailErr, d.Decode(&v))
+			assertStreamState(t, d, 2, tail)
+		})
 	}
 
 	// Exercise restoring a detached tail larger than the maximum pooled buffer
@@ -623,16 +625,10 @@ func TestStreamNumberAcrossBufferBoundary(t *testing.T) {
 			var first, second interface{}
 			require.NoError(t, dec.Decode(&first))
 			require.Equal(t, tc.want1, first)
-			require.Equal(t, tc.off1, dec.InputOffset())
-			b, err := ioutil.ReadAll(dec.Buffered())
-			require.NoError(t, err)
-			require.Equal(t, tc.buf1, string(b))
+			assertStreamState(t, dec, tc.off1, tc.buf1)
 			require.NoError(t, dec.Decode(&second))
 			require.Equal(t, tc.want2, second)
-			require.Equal(t, tc.off2, dec.InputOffset())
-			b, err = ioutil.ReadAll(dec.Buffered())
-			require.NoError(t, err)
-			require.Equal(t, tc.buf2, string(b))
+			assertStreamState(t, dec, tc.off2, tc.buf2)
 		})
 	}
 
@@ -649,10 +645,7 @@ func TestStreamNumberAcrossBufferBoundary(t *testing.T) {
 		var v interface{}
 		require.NoError(t, dec.Decode(&v))
 		require.Equal(t, float64(123), v)
-		require.Equal(t, int64(3), dec.InputOffset())
-		b, err := ioutil.ReadAll(dec.Buffered())
-		require.NoError(t, err)
-		require.Equal(t, " ", string(b))
+		assertStreamState(t, dec, 3, " ")
 		require.Equal(t, boom, dec.Decode(&v))
 	})
 }
@@ -681,14 +674,10 @@ func TestStreamSkipNonEOFSyntaxError(t *testing.T) {
 	// Invalid leading bytes (including NUL) must fail immediately with SyntaxError
 	// without calling Read again and while preserving Buffered.
 	for _, input := range []string{"x", "\x00", " \x00"} {
-		d := NewStreamDecoder(io.MultiReader(strings.NewReader(input), errReader{err: io.ErrClosedPipe}))
+		d := NewStreamDecoder(io.MultiReader(strings.NewReader(input), iotest.ErrReader(io.ErrClosedPipe)))
 		var v interface{}
-		err := d.Decode(&v)
-		require.IsType(t, SyntaxError{}, err)
-		require.Equal(t, int64(0), d.InputOffset())
-		b, rerr := ioutil.ReadAll(d.Buffered())
-		require.NoError(t, rerr)
-		require.Equal(t, input, string(b))
+		require.IsType(t, SyntaxError{}, d.Decode(&v))
+		assertStreamState(t, d, 0, input)
 	}
 }
 

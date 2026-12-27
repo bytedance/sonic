@@ -21,22 +21,17 @@ import (
 	"sort"
 	"strings"
 	"unicode"
-
-	"github.com/bytedance/sonic/internal/encoder/alg"
 )
 
 type StdField struct {
-	name        string
-	nameBytes   []byte
-	nameNonEsc  string
-	nameEscHTML string
-	tag         bool
-	index       []int
-	typ         reflect.Type
-	omitEmpty   bool
-	omitZero    bool
-	isZero      func(reflect.Value) bool
-	quoted      bool
+	name      string
+	tag       bool
+	index     []int
+	typ       reflect.Type
+	omitEmpty bool
+	omitZero  bool
+	isZero    func(reflect.Value) bool
+	quoted    bool
 }
 
 type StdStructFields struct {
@@ -56,9 +51,6 @@ func typeFields(t reflect.Type) StdStructFields {
 
 	// Fields found.
 	var fields []StdField
-
-	// Buffer to run appendHTMLEscape on field names.
-	var nameEscBuf []byte
 
 	for len(next) > 0 {
 		current, next = next, current[:0]
@@ -134,12 +126,6 @@ func typeFields(t reflect.Type) StdStructFields {
 						omitZero:  opts.Contains("omitzero"),
 						quoted:    quoted,
 					}
-					field.nameBytes = []byte(field.name)
-
-					// Build nameEscHTML and nameNonEsc ahead of time.
-					nameEscBuf = alg.HtmlEscape(nameEscBuf[:0], field.nameBytes)
-					field.nameEscHTML = `"` + string(nameEscBuf) + `":`
-					field.nameNonEsc = `"` + field.name + `":`
 
 					if field.omitZero {
 						t := sf.Type
