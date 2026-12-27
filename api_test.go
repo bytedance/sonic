@@ -36,6 +36,9 @@ func TestValid(t *testing.T) {
 		{`[`, false},
 		{`[1,2`, false},
 		{`{"so":nic"}`, false},
+		{"{\"so\":\"n\tic\"}", false},
+		{`{"so":"n\x69c"}`, false},
+		{`{"so":"n\u00"}`, false},
 
 		{`null`, true},
 		{`""`, true},
