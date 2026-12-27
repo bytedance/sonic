@@ -6,6 +6,7 @@ import (
 	"unsafe"
 
 	"github.com/bytedance/sonic/internal/rt"
+	"github.com/bytedance/sonic/internal/utils"
 )
 
 type ptrStrDecoder struct {
@@ -272,7 +273,7 @@ func (d *f32StringDecoder) FromDom(vp unsafe.Pointer, node Node, ctx *context) e
 		return error_mismatch(node, ctx, float32Type)
 	}
 
-	*(*float32)(vp) = float32(ret)
+	*(*float32)(vp) = utils.Float32(s, ret)
 	return nil
 }
 

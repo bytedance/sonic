@@ -32,6 +32,7 @@ import (
 	"github.com/bytedance/sonic/internal/native"
 	"github.com/bytedance/sonic/internal/native/types"
 	"github.com/bytedance/sonic/internal/rt"
+	"github.com/bytedance/sonic/internal/utils"
 	"github.com/twitchyliquid64/golang-asm/obj"
 )
 
@@ -851,8 +852,33 @@ func init() {
 	*_Vp_min_f32 = -math.MaxFloat32
 }
 
+var _F_float32 = jit.Func(utils.Float32)
+
 func (self *_Assembler) range_single_X0() {
-	self.Emit("CVTSD2SS", _VAR_st_Dv, _X0)        // CVTSD2SS _VAR_st_Dv, X0
+	self.Emit("CVTSD2SS", _VAR_st_Dv, _X0) // CVTSD2SS _VAR_st_Dv, X0
+
+	/* float32(st.Dv) may round twice only when st.Dv is halfway between two float32 values:
+	 * the low 29 bits of the mantissa are 1<<28, or the low 28 bits are zero in the float32
+	 * subnormal range. Re-parse the number text with utils.Float32 in these cases. */
+	self.Emit("MOVQ", _VAR_st_Dv, _AX)           // MOVQ     st.Dv, AX
+	self.Emit("TESTQ", jit.Imm(0x0fffffff), _AX) // TESTQ    $0x0fffffff, AX
+	self.Sjmp("JNZ", "_f32_range_{n}")           // JNZ      _f32_range_{n}
+	self.Emit("BTQ", jit.Imm(28), _AX)           // BTQ      $28, AX
+	self.Sjmp("JC", "_f32_reparse_{n}")          // JC       _f32_reparse_{n}
+	self.Emit("SHRQ", jit.Imm(52), _AX)          // SHRQ     $52, AX
+	self.Emit("ANDQ", jit.Imm(0x7ff), _AX)       // ANDQ     $0x7ff, AX
+	self.Emit("SUBQ", jit.Imm(1), _AX)           // SUBQ     $1, AX
+	self.Emit("CMPQ", _AX, jit.Imm(1023-126-1))  // CMPQ     AX, $(1023-126-1)
+	self.Sjmp("JAE", "_f32_range_{n}")           // JAE      _f32_range_{n}
+	self.Link("_f32_reparse_{n}")                // _f32_reparse_{n}:
+	self.Emit("MOVQ", _ARG_sp, _AX)              // MOVQ     sp, AX
+	self.Emit("ADDQ", _VAR_st_Ep, _AX)           // ADDQ     st.Ep, AX
+	self.Emit("MOVQ", _IC, _BX)                  // MOVQ     IC, BX
+	self.Emit("SUBQ", _VAR_st_Ep, _BX)           // SUBQ     st.Ep, BX
+	self.Emit("MOVSD", _VAR_st_Dv, _X0)          // MOVSD    st.Dv, X0
+	self.call_go(_F_float32)                     // CALL_GO  utils.Float32
+	self.Link("_f32_range_{n}")                  // _f32_range_{n}:
+
 	self.Emit("MOVQ", _V_max_f32, _CX)            // MOVQ     _max_f32, CX
 	self.Emit("MOVQ", jit.Gitab(_I_float32), _ET) // MOVQ     ${itab(float32)}, ET
 	self.Emit("MOVQ", jit.Gtype(_T_float32), _EP) // MOVQ     ${type(float32)}, EP

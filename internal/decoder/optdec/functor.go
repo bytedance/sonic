@@ -7,6 +7,7 @@ import (
 
 	"github.com/bytedance/sonic/internal/resolver"
 	"github.com/bytedance/sonic/internal/rt"
+	"github.com/bytedance/sonic/internal/utils"
 )
 
 type decFunc interface {
@@ -199,7 +200,13 @@ func (d *f32Decoder) FromDom(vp unsafe.Pointer, node Node, ctx *context) error {
 		return error_mismatch(node, ctx, float32Type)
 	}
 
-	*(*float32)(vp) = float32(ret)
+	f32 := float32(ret)
+	if utils.IsFloat32Halfway(ret) {
+		if s, ok := node.NonstrAsNumber(ctx); ok {
+			f32 = utils.Float32(string(s), ret)
+		}
+	}
+	*(*float32)(vp) = f32
 	return nil
 }
 
