@@ -1308,10 +1308,14 @@ func (self *_Assembler) _asm_OP_str(_ *_Instr) {
 }
 
 func (self *_Assembler) _asm_OP_bin(_ *_Instr) {
-	self.parse_string()                             // PARSE  STRING
-	self.slice_from(_VAR_st_Iv, -1)                 // SLICE  st.Iv, $-1
-	self.Emit("MOVQ", _DI, jit.Ptr(_VP, 0))         // MOVQ   DI, (VP)
-	self.Emit("MOVQ", _SI, jit.Ptr(_VP, 8))         // MOVQ   SI, 8(VP)
+	self.parse_string()                     // PARSE  STRING
+	self.slice_from(_VAR_st_Iv, -1)         // SLICE  st.Iv, $-1
+	self.Emit("MOVQ", _DI, jit.Ptr(_VP, 0)) // MOVQ   DI, (VP)
+	self.Emit("MOVQ", _SI, jit.Ptr(_VP, 8)) // MOVQ   SI, 8(VP)
+	/* Size the output buffer as the decoded-length upper bound
+	 * (len+3)/4*3 instead of len/4*3 so a short padded tail (4k+3 with
+	 * trailing '=') can never write past the allocated buffer. */
+	self.Emit("ADDQ", jit.Imm(3), _SI)              // ADDQ   $3, SI
 	self.Emit("SHRQ", jit.Imm(2), _SI)              // SHRQ   $2, SI
 	self.Emit("LEAQ", jit.Sib(_SI, _SI, 2, 0), _SI) // LEAQ   (SI)(SI*2), SI
 	self.Emit("MOVQ", _SI, jit.Ptr(_VP, 16))        // MOVQ   SI, 16(VP)
@@ -1332,7 +1336,18 @@ func (self *_Assembler) _asm_OP_bin(_ *_Instr) {
 	self.call_c(_F_b64decode)                // CALL  b64decode
 	self.Emit("TESTQ", _AX, _AX)             // TESTQ AX, AX
 	self.Sjmp("JS", _LB_base64_error)        // JS    _base64_error
-	self.Emit("MOVQ", _AX, jit.Ptr(_VP, 8))  // MOVQ  AX, 8(VP)
+
+	/* Defense in depth: ensure the decoded length never exceeds the
+	 * allocated capacity stored at 16(VP). Reset 8(VP) on failure since
+	 * b64decode updates out->len before returning. */
+	self.Emit("MOVQ", jit.Ptr(_VP, 16), _R8)       // MOVQ  16(VP), R8
+	self.Emit("CMPQ", _AX, _R8)                    // CMPQ  AX, R8
+	self.Sjmp("JBE", "_bin_ok_{n}")                // JBE   _bin_ok_{n}
+	self.Emit("MOVQ", jit.Imm(0), jit.Ptr(_VP, 8)) // MOVQ  $0, 8(VP)
+	self.Emit("MOVQ", jit.Imm(-1), _AX)            // MOVQ  $-1, AX
+	self.Sjmp("JMP", _LB_base64_error)             // JMP   _base64_error
+	self.Link("_bin_ok_{n}")                       // _bin_ok_{n}:
+	self.Emit("MOVQ", _AX, jit.Ptr(_VP, 8))        // MOVQ  AX, 8(VP)
 }
 
 func (self *_Assembler) _asm_OP_bool(_ *_Instr) {
