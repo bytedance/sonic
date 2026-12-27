@@ -182,7 +182,7 @@ func (d *sliceBytesDecoder) FromDom(vp unsafe.Pointer, node Node, ctx *context) 
 		return nil
 	}
 
-	s, err := node.AsSliceBytes(ctx)
+	s, err := node.AsSliceBytes(ctx, vp)
 	*(*[]byte)(vp) = s
 	return err
 }
@@ -201,7 +201,7 @@ func (d *sliceBytesUnmarshalerDecoder) FromDom(vp unsafe.Pointer, node Node, ctx
 
 	/* parse JSON string into `[]byte` */
 	if node.IsStr() {
-		slice, err := node.AsSliceBytes(ctx)
+		slice, err := node.AsSliceBytes(ctx, vp)
 		if err != nil {
 			return err
 		}

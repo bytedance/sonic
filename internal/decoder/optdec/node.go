@@ -680,7 +680,7 @@ func (node *Node) AsMapString(ctx *Context, vp unsafe.Pointer) error {
 		val := NewNode(PtrOffset(next, 1))
 		m[key], ok = val.AsStr(ctx)
 		if !ok {
-			if gerr == nil {
+			if gerr == nil && !val.IsNull() {
 				gerr = newUnmatched(val.Position(), rt.StringType)
 			}
 			next = val.Next()
@@ -741,7 +741,7 @@ func (node *Node) AsSliceI32(ctx *Context, vp unsafe.Pointer) error {
 		val := NewNode(next)
 		ret, ok := val.AsI64(ctx)
 		if !ok || ret > math.MaxInt32 || ret < math.MinInt32 {
-			if gerr == nil {
+			if gerr == nil && !val.IsNull() {
 				gerr = newUnmatched(val.Position(), rt.Int32Type)
 			}
 			next = val.Next()
@@ -771,7 +771,7 @@ func (node *Node) AsSliceI64(ctx *Context, vp unsafe.Pointer) error {
 
 		ret, ok := val.AsI64(ctx)
 		if !ok {
-			if gerr == nil {
+			if gerr == nil && !val.IsNull() {
 				gerr = newUnmatched(val.Position(), rt.Int64Type)
 			}
 			next = val.Next()
@@ -800,7 +800,7 @@ func (node *Node) AsSliceU32(ctx *Context, vp unsafe.Pointer) error {
 		val := NewNode(next)
 		ret, ok := val.AsU64(ctx)
 		if !ok || ret > math.MaxUint32 {
-			if gerr == nil {
+			if gerr == nil && !val.IsNull() {
 				gerr = newUnmatched(val.Position(), rt.Uint32Type)
 			}
 			next = val.Next()
@@ -829,7 +829,7 @@ func (node *Node) AsSliceU64(ctx *Context, vp unsafe.Pointer) error {
 		val := NewNode(next)
 		ret, ok := val.AsU64(ctx)
 		if !ok {
-			if gerr == nil {
+			if gerr == nil && !val.IsNull() {
 				gerr = newUnmatched(val.Position(), rt.Uint64Type)
 			}
 			next = val.Next()
@@ -858,7 +858,7 @@ func (node *Node) AsSliceString(ctx *Context, vp unsafe.Pointer) error {
 		val := NewNode(next)
 		ret, ok := val.AsStr(ctx)
 		if !ok {
-			if gerr == nil {
+			if gerr == nil && !val.IsNull() {
 				gerr = newUnmatched(val.Position(), rt.StringType)
 			}
 			next = val.Next()
@@ -872,7 +872,7 @@ func (node *Node) AsSliceString(ctx *Context, vp unsafe.Pointer) error {
 	return gerr
 }
 
-func (val *Node) AsSliceBytes(ctx *Context) ([]byte, error) {
+func (val *Node) AsSliceBytes(ctx *Context, vp unsafe.Pointer) ([]byte, error) {
 	var origin []byte
 	switch val.Type() {
 	case KStringEscaped:
@@ -886,13 +886,16 @@ func (val *Node) AsSliceBytes(ctx *Context) ([]byte, error) {
 		arr := val.Array()
 		size := arr.Len()
 		a := make([]byte, size)
+		copy(a, *(*[]byte)(vp)) // null keeps the existing element
 		elem := NewNode(arr.Children())
 		var gerr error
 		var ok bool
 		for i := 0; i < size; i++ {
-			a[i], ok = elem.AsByte(ctx)
-			if !ok && gerr == nil {
-				gerr = newUnmatched(val.Position(), rt.BytesType)
+			if !elem.IsNull() {
+				a[i], ok = elem.AsByte(ctx)
+				if !ok && gerr == nil {
+					gerr = newUnmatched(val.Position(), rt.BytesType)
+				}
 			}
 			elem = NewNode(PtrOffset(elem.cptr, 1))
 		}
