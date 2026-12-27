@@ -48,6 +48,9 @@ func TestLookupFolded(t *testing.T) {
 			t.Errorf("LookupFolded missed %q (key %q)", tc.name, tc.key)
 		}
 	}
+	if _, ok := LookupFolded(map[string]int{"i": 1}, "İ"); ok {
+		t.Fatal("dotted I must not match ASCII i")
+	}
 }
 
 func BenchmarkLookupFolded(b *testing.B) {

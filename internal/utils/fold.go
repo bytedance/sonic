@@ -21,12 +21,11 @@ func foldRune(r rune) rune {
 	// SimpleFold visits the class in ascending order and wraps to its minimum.
 	if r >= utf8.RuneSelf {
 		for {
-			next := unicode.SimpleFold(r)
-			if next <= r {
-				r = next
+			prev := r
+			r = unicode.SimpleFold(r)
+			if r <= prev {
 				break
 			}
-			r = next
 		}
 	}
 	if 'A' <= r && r <= 'Z' {

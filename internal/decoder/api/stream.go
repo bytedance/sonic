@@ -28,10 +28,6 @@ import (
 	"github.com/bytedance/sonic/option"
 )
 
-var (
-	minLeftBufferShift uint = 1
-)
-
 const maxConsecutiveEmptyReads = 100
 
 // StreamDecoder is the decoder context object for streaming input.
@@ -56,7 +52,7 @@ var bufPool = sync.Pool{
 }
 
 func freeBytes(buf []byte) {
-	if rt.CanSizeResue(cap(buf)) {
+	if cap(buf) > 0 && rt.CanSizeResue(cap(buf)) {
 		bufPool.Put(buf[:0])
 	}
 }
@@ -72,83 +68,163 @@ func NewStreamDecoder(r io.Reader) *StreamDecoder {
 // Redundantly bytes may be read and left in its buffer, and can be used at next call.
 // Either io error from underlying io.Reader (except io.EOF)
 // or syntax error from data will be recorded and stop subsequently decoding.
-func (self *StreamDecoder) Decode(val interface{}) (err error) {
+func (self *StreamDecoder) Decode(val interface{}) error {
 	if self.err != nil {
 		if !self.detached && self.buf != nil {
 			self.detachTail(self.scanp)
 		}
 		return self.err
 	}
-	pos, c, err := self.peek()
+
+	s, err := self.peek(self.scanp)
 	if err != nil {
 		self.setErr(err)
 		return err
 	}
-	switch c {
-	case '{', '[', '"', 't', 'f', 'n', '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
-	default:
-		self.setErr(SyntaxError{Src: string(self.buf), Pos: pos, Code: types.ERR_INVALID_CHAR})
-		return self.err
-	}
 
-	var s = pos
-	var e int
-	if c == '-' || ('0' <= c && c <= '9') {
-		for {
-			e = scanNumberEnd(self.buf, s)
-			if e < len(self.buf) {
-				break
-			}
-			more, rerr := self.readMoreNumber()
-			if rerr != nil {
-				self.setErr(rerr)
-				return self.err
-			}
-			if !more {
-				break
-			}
-		}
-	} else {
-	try_skip:
-		e = len(self.buf)
-		var src = rt.Mem2Str(self.buf[s:e])
-		// try skip
-		var x = 0
-		if y := native.SkipOneFast(&src, &x); y < 0 {
-			if types.ParsingError(-y) == types.ERR_EOF {
-				if self.readMore() {
-					goto try_skip
-				}
-				return self.err
-			}
-			self.setErr(SyntaxError{Pos: s + x, Src: string(self.buf), Code: types.ParsingError(-y)})
-			return self.err
-		} else {
-			s = y + s
-			e = x + s
-		}
-	}
-
-	// must copy string here for safety
-	self.Decoder.Reset(string(self.buf[s:e]))
-	err = self.Decoder.Decode(val)
+	e, err := self.valueEnd(s)
 	if err != nil {
 		self.setErr(err)
-		return
+		return err
 	}
 
-	// Keep Buffered at the exact value boundary. A short whitespace-only
-	// suffix fits inline so the pooled read buffer can be recycled without allocating a separate slice.
+	// Decoded strings may outlive the pooled buffer.
+	self.Decoder.Reset(string(self.buf[s:e]))
+	if err := self.Decoder.Decode(val); err != nil {
+		self.setErr(err)
+		return err
+	}
+
+	// Keep Buffered at the exact value boundary. A short whitespace-only suffix
+	// fits inline so the pooled read buffer can be recycled without allocating a separate slice.
 	tail := self.buf[e:]
-	if len(tail) == 0 || (len(tail) <= len(self.space) && onlySpace(tail)) {
+	if len(tail) <= len(self.space) && onlySpace(tail) {
 		self.detachTail(e)
+	} else if e < len(tail) {
+		self.scanp = e
 	} else {
 		self.buf = self.buf[:copy(self.buf, tail)]
 		self.scanned += int64(e)
 		self.scanp = 0
 	}
 
-	return self.err
+	return nil
+}
+
+func (self *StreamDecoder) valueEnd(s int) (int, error) {
+	switch self.buf[s] {
+	case '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+		return self.numberEnd(s)
+	case 't':
+		return self.literalEnd(s, "true")
+	case 'f':
+		return self.literalEnd(s, "false")
+	case 'n':
+		return self.literalEnd(s, "null")
+	case '{', '[', '"':
+	default:
+		return s, self.invalid(s)
+	}
+
+	for {
+		src := rt.Mem2Str(self.buf[s:])
+		x := 0
+		y := native.SkipOneFast(&src, &x)
+		if y >= 0 {
+			return s + x, nil
+		}
+		if code := types.ParsingError(-y); code != types.ERR_EOF {
+			return s + x, SyntaxError{
+				Pos:  s + x - self.scanp,
+				Src:  string(self.buf[self.scanp:]),
+				Code: code,
+			}
+		}
+		if _, err := self.peek(len(self.buf)); err != nil {
+			if err == io.EOF {
+				err = io.ErrUnexpectedEOF
+			}
+			return s, err
+		}
+	}
+}
+
+func (self *StreamDecoder) literalEnd(s int, lit string) (int, error) {
+	for i := 1; i < len(lit); i++ {
+		p := s + i
+		if p == len(self.buf) {
+			if err := self.refill(); err != nil {
+				if err == io.EOF {
+					err = io.ErrUnexpectedEOF
+				}
+				return p, err
+			}
+		}
+		if self.buf[p] != lit[i] {
+			return p, self.invalid(p)
+		}
+	}
+	return s + len(lit), nil
+}
+
+func (self *StreamDecoder) numberEnd(i int) (int, error) {
+	const (
+		integer = iota
+		fraction
+		exponent
+		signedExponent
+	)
+
+	if self.buf[i] == '-' {
+		i++
+	}
+
+	part, start := integer, i
+	for {
+		if i == len(self.buf) {
+			if err := self.refill(); err != nil {
+				if err != io.EOF {
+					return i, err
+				}
+				if i == start {
+					return i, io.ErrUnexpectedEOF
+				}
+				return i, nil
+			}
+		}
+
+		c := self.buf[i]
+		switch {
+		case '0' <= c && c <= '9':
+			if part == integer && i > start && self.buf[start] == '0' {
+				return i, nil
+			}
+			i++
+			continue
+		case i == start:
+			if part != exponent || (c != '+' && c != '-') {
+				return i, self.invalid(i)
+			}
+			part = signedExponent
+		case c == '.' && part == integer:
+			part = fraction
+		case (c == 'e' || c == 'E') && part < exponent:
+			part = exponent
+		default:
+			return i, nil
+		}
+
+		i++
+		start = i
+	}
+}
+
+func (self *StreamDecoder) invalid(pos int) error {
+	return SyntaxError{
+		Pos:  pos - self.scanp,
+		Src:  string(self.buf[self.scanp:]),
+		Code: types.ERR_INVALID_CHAR,
+	}
 }
 
 func onlySpace(tail []byte) bool {
@@ -158,36 +234,6 @@ func onlySpace(tail []byte) bool {
 		}
 	}
 	return true
-}
-
-func scanNumberEnd(buf []byte, s int) int {
-	i := s
-	if i < len(buf) && buf[i] == '-' {
-		i++
-	}
-	if i < len(buf) && buf[i] == '0' {
-		i++
-	} else {
-		for i < len(buf) && '0' <= buf[i] && buf[i] <= '9' {
-			i++
-		}
-	}
-	if i < len(buf) && buf[i] == '.' {
-		i++
-		for i < len(buf) && '0' <= buf[i] && buf[i] <= '9' {
-			i++
-		}
-	}
-	if i < len(buf) && (buf[i] == 'e' || buf[i] == 'E') {
-		i++
-		if i < len(buf) && (buf[i] == '+' || buf[i] == '-') {
-			i++
-		}
-		for i < len(buf) && '0' <= buf[i] && buf[i] <= '9' {
-			i++
-		}
-	}
-	return i
 }
 
 // InputOffset returns the input stream byte offset of the current decoder position.
@@ -208,7 +254,7 @@ func (self *StreamDecoder) More() bool {
 	if self.err != nil {
 		return false
 	}
-	pos, c, err := self.peek()
+	pos, err := self.peek(self.scanp)
 	if err != nil {
 		// Preserve buffered unread bytes in place so an earlier Buffered()
 		// reader stays valid until the next Decode call.
@@ -219,67 +265,8 @@ func (self *StreamDecoder) More() bool {
 		return false
 	}
 	self.scanp = pos
+	c := self.buf[pos]
 	return c != ']' && c != '}'
-}
-
-func (self *StreamDecoder) readFromReader() (int, error) {
-	if self.readErr != nil {
-		err := self.readErr
-		self.readErr = nil
-		return 0, err
-	}
-	l := len(self.buf)
-	for i := 0; i < maxConsecutiveEmptyReads; i++ {
-		n, err := self.r.Read(self.buf[l:cap(self.buf)])
-		self.buf = self.buf[:l+n]
-		if n > 0 {
-			if err != nil {
-				self.readErr = err
-			}
-			return n, nil
-		}
-		if err != nil {
-			return 0, err
-		}
-	}
-	return 0, io.ErrNoProgress
-}
-
-func (self *StreamDecoder) readMore() bool {
-	for {
-		// Grow buffer if not large enough.
-		l := len(self.buf)
-		realloc(&self.buf)
-
-		_, err := self.readFromReader()
-
-		for i := l; i < len(self.buf); i++ {
-			if !utils.IsSpace(self.buf[i]) {
-				return true
-			}
-		}
-
-		// buffer has been scanned, now report any error
-		if err != nil {
-			if err == io.EOF {
-				err = io.ErrUnexpectedEOF
-			}
-			self.setErr(err)
-			return false
-		}
-	}
-}
-
-func (self *StreamDecoder) readMoreNumber() (more bool, err error) {
-	realloc(&self.buf)
-	n, rerr := self.readFromReader()
-	if n > 0 {
-		return true, nil
-	}
-	if rerr == io.EOF {
-		return false, nil
-	}
-	return false, rerr
 }
 
 func (self *StreamDecoder) detachTail(start int) {
@@ -309,67 +296,51 @@ func (self *StreamDecoder) setErr(err error) {
 	self.detachTail(self.scanp)
 }
 
-func (self *StreamDecoder) peek() (int, byte, error) {
-	var err error
-	pos := self.scanp
+func (self *StreamDecoder) peek(pos int) (int, error) {
 	for {
 		for ; pos < len(self.buf); pos++ {
 			if !utils.IsSpace(self.buf[pos]) {
-				return pos, self.buf[pos], nil
+				return pos, nil
 			}
 		}
-		// buffer has been scanned, now report any error
-		if err != nil {
-			return 0, 0, err
+		if err := self.refill(); err != nil {
+			return 0, err
 		}
-		err = self.refill()
 	}
 }
 
 func (self *StreamDecoder) refill() error {
-	// Make room to read more into the buffer, restoring a pooled buffer if detached.
-	needRealloc := true
-	if self.detached {
-		tail := self.buf
-		buf := bufPool.Get().([]byte)
-		if cap(buf) < len(tail) {
-			freeBytes(buf)
-			buf = make([]byte, len(tail), len(tail)*2)
-			copy(buf, tail)
-			needRealloc = false
-		} else {
-			buf = append(buf[:0], tail...)
+	if self.readErr != nil {
+		err := self.readErr
+		self.readErr = nil
+		return err
+	}
+
+	n := len(self.buf)
+	if self.detached || self.buf == nil {
+		b := bufPool.Get().([]byte)
+		if cap(b) <= n {
+			freeBytes(b)
+			b = make([]byte, 0, 2*n)
 		}
-		self.buf = buf
+		self.buf = append(b[:0], self.buf...)
 		self.detached = false
+	} else if c := cap(self.buf); c-n <= c/2 {
+		b := make([]byte, n, 2*c)
+		copy(b, self.buf)
+		self.buf = b
 	}
 
-	// Grow buffer if not large enough.
-	if needRealloc {
-		realloc(&self.buf)
-	}
-
-	// Read. Delay error for next iteration (after scan).
-	_, err := self.readFromReader()
-	return err
-}
-
-func realloc(buf *[]byte) bool {
-	l := uint(len(*buf))
-	c := uint(cap(*buf))
-	if c == 0 {
-		*buf = bufPool.Get().([]byte)
-		return true
-	}
-	if c-l <= c>>minLeftBufferShift {
-		e := l + (l >> minLeftBufferShift)
-		if e <= c {
-			e = c * 2
+	for i := 0; i < maxConsecutiveEmptyReads; i++ {
+		m, err := self.r.Read(self.buf[n:cap(self.buf)])
+		if m > 0 {
+			self.buf = self.buf[:n+m]
+			self.readErr = err
+			return nil
 		}
-		tmp := make([]byte, l, e)
-		copy(tmp, *buf)
-		*buf = tmp
-		return true
+		if err != nil {
+			return err
+		}
 	}
-	return false
+	return io.ErrNoProgress
 }
