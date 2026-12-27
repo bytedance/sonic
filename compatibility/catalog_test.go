@@ -558,8 +558,8 @@ func TestCase_SYN_PREMUT(t *testing.T) {
 	require.Equal(t, S{A: 9, B: 9}, j, "std validates syntax before mutation")
 }
 
-// Case MAP-VALUE-REPLACE: v1 replaces an existing map value before decoding
-// an object into it. Sonic merges the object into the old map value instead.
+// Case MAP-VALUE-REPLACE: v1 replaces an existing map value before decoding an
+// object into it, so the decoded value keeps nothing from the value it replaces.
 func TestCase_MAP_VALUE_REPLACE(t *testing.T) {
 	type V struct {
 		Old bool
@@ -571,8 +571,8 @@ func TestCase_MAP_VALUE_REPLACE(t *testing.T) {
 
 	require.NoError(t, sonic.ConfigStd.Unmarshal(data, &s))
 	require.NoError(t, json.Unmarshal(data, &j))
-	require.Equal(t, V{Old: true, New: true}, s["k"], "sonic merges into the old map value")
-	require.Equal(t, V{New: true}, j["k"], "std replaces the old map value")
+	require.Equal(t, V{New: true}, s["k"], "sonic replaces the old map value")
+	require.Equal(t, j["k"], s["k"])
 }
 
 // Case STRING-GONUM: v1's ,string mode delegates numeric parsing to strconv.

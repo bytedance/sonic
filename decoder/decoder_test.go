@@ -261,6 +261,52 @@ func decode(s string, v interface{}, copy bool) (int, error) {
 	return len(s), err
 }
 
+type mapTextKey struct {
+	K string
+}
+
+func (self *mapTextKey) UnmarshalText(text []byte) error {
+	self.K = string(text)
+	return nil
+}
+
+func TestDecoder_MapValueReplaced(t *testing.T) {
+	type elem struct {
+		Old  bool
+		New  bool
+		Nest map[string]string
+		List []int
+	}
+	type bigElem struct {
+		elem
+		Pad [16]int64
+	}
+
+	check := func(s string, got interface{}, want interface{}) {
+		t.Helper()
+		_, err := decode(s, got, false)
+		assert.NoError(t, err)
+		assert.NoError(t, json.Unmarshal([]byte(s), want))
+		assert.Equal(t, want, got)
+	}
+
+	/* the same key twice: the second object replaces the first one */
+	const dup = `{"1":{"Old":true,"Nest":{"a":"1"},"List":[1,2]},"1":{"New":true,"Nest":{"b":"2"},"List":[9]}}`
+	check(dup, &map[string]elem{}, &map[string]elem{})
+	check(dup, &map[string]*elem{}, &map[string]*elem{})
+	check(dup, &map[string]bigElem{}, &map[string]bigElem{})
+	check(dup, &map[int8]elem{}, &map[int8]elem{})
+	check(dup, &map[int64]elem{}, &map[int64]elem{})
+	check(dup, &map[uint32]elem{}, &map[uint32]elem{})
+	check(dup, &map[mapTextKey]elem{}, &map[mapTextKey]elem{})
+	check(`{"k":{"a":"1"},"k":{"b":"2"}}`, &map[string]map[string]string{}, &map[string]map[string]string{})
+
+	/* a key already in the destination map is replaced as well */
+	got := map[string]elem{"k": {Old: true, Nest: map[string]string{"a": "1"}}}
+	want := map[string]elem{"k": {Old: true, Nest: map[string]string{"a": "1"}}}
+	check(`{"k":{"New":true,"Nest":{"b":"2"}}}`, &got, &want)
+}
+
 func TestDecoder_Basic(t *testing.T) {
 	var v int
 	pos, err := decode("12345", &v, false)
