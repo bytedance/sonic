@@ -67,7 +67,9 @@ func (self *TslicePool) Conv(val GoSlice, typ *GoType, ep *interface{}) {
 		self.index++
 		vp = unsafe.Pointer(dst)
 	} else {
-		vp = Mallocgc(unsafe.Sizeof(val), BytesType, true)
+		dst := (*GoSlice)(Mallocgc(unsafe.Sizeof(val), BytesType, true))
+		*dst = val
+		vp = unsafe.Pointer(dst)
 	}
 	*((*GoEface)(unsafe.Pointer(ep))) = GoEface{Type: typ, Value: vp}
 }
@@ -98,7 +100,9 @@ func (self *TstringPool) Conv(val string, ep *interface{}) {
 		self.index++
 		vp = unsafe.Pointer(dst)
 	} else {
-		vp = Mallocgc(unsafe.Sizeof(val), StringType, true)
+		dst := (*string)(Mallocgc(unsafe.Sizeof(val), StringType, true))
+		*dst = val
+		vp = unsafe.Pointer(dst)
 	}
 
 	// convert into interface{}
@@ -115,7 +119,9 @@ func (self *TstringPool) ConvNum(val json.Number, ep *interface{}) {
 		self.index++
 		vp = unsafe.Pointer(dst)
 	} else {
-		vp = Mallocgc(unsafe.Sizeof(val), StringType, true)
+		dst := (*string)(Mallocgc(unsafe.Sizeof(val), StringType, true))
+		*dst = string(val)
+		vp = unsafe.Pointer(dst)
 	}
 
 	// convert into interface{}
@@ -148,7 +154,9 @@ func (self *T64Pool) Conv(val uint64, typ *GoType, ep *interface{}) {
 		self.index++
 		vp = unsafe.Pointer(dst)
 	} else {
-		vp = Mallocgc(8, Uint64Type, false)
+		dst := (*uint64)(Mallocgc(8, Uint64Type, false))
+		*dst = val
+		vp = unsafe.Pointer(dst)
 	}
 
 	// convert into interface{}
