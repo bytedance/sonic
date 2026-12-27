@@ -423,7 +423,7 @@ func (val Node) AsF64(ctx *Context) (float64, bool) {
 	case KUint:
 		return float64(val.U64()), true
 	case KSint:
-		return float64(val.I64()), true
+		return val.sintF64(), true
 	case KReal:
 		return float64(val.F64()), true
 	case KRawNumber:
@@ -432,6 +432,16 @@ func (val Node) AsF64(ctx *Context) (float64, bool) {
 	default:
 		return 0, false
 	}
+}
+
+// sintF64 converts a signed integer node to float64. The parser only emits
+// a signed zero for the literal `-0`, so keep its sign like encoding/json.
+func (val Node) sintF64() float64 {
+	i := val.I64()
+	if i == 0 {
+		return math.Copysign(0, -1)
+	}
+	return float64(i)
 }
 
 func (val Node) AsBool() (bool, bool) {
@@ -940,7 +950,7 @@ func parseSingleNode(node Node, ctx *Context) interface{} {
 	case KUint:
 		v = float64(node.U64())
 	case KSint:
-		v = float64(node.I64())
+		v = node.sintF64()
 	case KReal:
 		v = float64(node.F64())
 	case KRawNumber:
@@ -1016,7 +1026,7 @@ func AsEfaceFast(iter *NodeIter, ctx *Context) interface{} {
 	case KUint:
 		ctx.efacePool.ConvF64(float64(node.U64()), unsafe.Pointer(&root))
 	case KSint:
-		ctx.efacePool.ConvF64(float64(node.I64()), unsafe.Pointer(&root))
+		ctx.efacePool.ConvF64(node.sintF64(), unsafe.Pointer(&root))
 	case KReal:
 		ctx.efacePool.ConvF64(node.F64(), unsafe.Pointer(&root))
 	case KRawNumber:
@@ -1096,7 +1106,7 @@ _object_key:
 	case KUint:
 		ctx.efacePool.ConvF64(float64(node.U64()), val)
 	case KSint:
-		ctx.efacePool.ConvF64(float64(node.I64()), val)
+		ctx.efacePool.ConvF64(node.sintF64(), val)
 	case KReal:
 		ctx.efacePool.ConvF64(node.F64(), val)
 	case KRawNumber:
@@ -1200,7 +1210,7 @@ _arr_val:
 	case KUint:
 		ctx.efacePool.ConvF64(float64(node.U64()), val)
 	case KSint:
-		ctx.efacePool.ConvF64(float64(node.I64()), val)
+		ctx.efacePool.ConvF64(node.sintF64(), val)
 	case KReal:
 		ctx.efacePool.ConvF64(node.F64(), val)
 	case KRawNumber:

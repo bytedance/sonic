@@ -751,6 +751,19 @@ func (self *_Assembler) parse_number(vt reflect.Type, pin string, pin2 int) {
 	self.Emit("MOVQ", _IC, _BX) // save ic when call native func
 	self.call_vf(_F_vnumber)
 	self.check_err(vt, pin, pin2)
+	self.keep_negative_zero()
+}
+
+// keep_negative_zero sets the sign of st.Dv for `-0`, which the native
+// parser returns as an integer zero, to match encoding/json.
+func (self *_Assembler) keep_negative_zero() {
+	self.Emit("CMPQ", _VAR_st_Iv, jit.Imm(0))                // CMPQ st.Iv, $0
+	self.Sjmp("JNE", "_neg_zero_end_{n}")                    // JNE  _neg_zero_end_{n}
+	self.Emit("MOVQ", _VAR_st_Ep, _AX)                       // MOVQ st.Ep, AX
+	self.Emit("CMPB", jit.Sib(_IP, _AX, 1, 0), jit.Imm('-')) // CMPB (IP)(AX), $'-'
+	self.Sjmp("JNE", "_neg_zero_end_{n}")                    // JNE  _neg_zero_end_{n}
+	self.Emit("BTSQ", jit.Imm(63), _VAR_st_Dv)               // BTSQ $63, st.Dv
+	self.Link("_neg_zero_end_{n}")                           // _neg_zero_end_{n}:
 }
 
 func (self *_Assembler) parse_signed(vt reflect.Type, pin string, pin2 int) {
