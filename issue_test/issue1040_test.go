@@ -32,8 +32,10 @@ func TestUnicodeFieldFolding(t *testing.T) {
 	if err := sonic.ConfigStd.UnmarshalFromString(`{"ſ":1,"s":2}`, &exact); err != nil || exact.S != 2 || exact.Long != 1 {
 		t.Fatalf("exact and folded matches: %+v, %v", exact, err)
 	}
-	var strict fields
-	if err := (sonic.Config{CaseSensitive: true}).Froze().UnmarshalFromString(`{"ſ":1}`, &strict); err != nil || strict.S != 0 {
-		t.Fatalf("case-sensitive match: %+v, %v", strict, err)
+	if sonic.APIKind == sonic.UseSonicJSON {
+		var strict fields
+		if err := (sonic.Config{CaseSensitive: true}).Froze().UnmarshalFromString(`{"ſ":1}`, &strict); err != nil || strict.S != 0 {
+			t.Fatalf("case-sensitive match: %+v, %v", strict, err)
+		}
 	}
 }

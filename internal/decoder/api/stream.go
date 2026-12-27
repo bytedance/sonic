@@ -32,6 +32,8 @@ var (
 	minLeftBufferShift uint = 1
 )
 
+const maxConsecutiveEmptyReads = 100
+
 // StreamDecoder is the decoder context object for streaming input.
 type StreamDecoder struct {
 	r       io.Reader
@@ -39,9 +41,11 @@ type StreamDecoder struct {
 	scanp   int
 	scanned int64
 	err     error
-	// Keep short whitespace suffixes without holding the pooled read buffer.
-	space      [7]byte
-	savedSpace bool
+	readErr error
+	// Keep short unread tails inline so the pooled read buffer can be recycled.
+	// Longer tails allocate a detached slice; detached marks buffers not owned by bufPool.
+	space    [7]byte
+	detached bool
 	Decoder
 }
 
@@ -69,55 +73,75 @@ func NewStreamDecoder(r io.Reader) *StreamDecoder {
 // Either io error from underlying io.Reader (except io.EOF)
 // or syntax error from data will be recorded and stop subsequently decoding.
 func (self *StreamDecoder) Decode(val interface{}) (err error) {
-	// read more data into buf
-	if self.More() {
-		var s = self.scanp
+	if self.err != nil {
+		return self.err
+	}
+	pos, c, err := self.peek()
+	if err != nil {
+		return err
+	}
+	switch c {
+	case '{', '[', '"', 't', 'f', 'n', '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+	default:
+		self.setErr(SyntaxError{Src: string(self.buf), Pos: pos, Code: types.ERR_INVALID_CHAR})
+		return self.err
+	}
+
+	var s = pos
+	var e int
+	if c == '-' || ('0' <= c && c <= '9') {
+		for {
+			e = scanNumberEnd(self.buf, s)
+			if e < len(self.buf) {
+				break
+			}
+			more, rerr := self.readMoreNumber()
+			if rerr != nil {
+				self.setErr(rerr)
+				return self.err
+			}
+			if !more {
+				break
+			}
+		}
+	} else {
 	try_skip:
-		var e = len(self.buf)
+		e = len(self.buf)
 		var src = rt.Mem2Str(self.buf[s:e])
 		// try skip
 		var x = 0
 		if y := native.SkipOneFast(&src, &x); y < 0 {
-			if self.readMore() {
-				goto try_skip
+			if types.ParsingError(-y) == types.ERR_EOF {
+				if self.readMore() {
+					goto try_skip
+				}
+				return self.err
 			}
-			if self.err == nil {
-				self.err = SyntaxError{e, self.s, types.ParsingError(-s), ""}
-				self.setErr(self.err)
-			}
+			self.setErr(SyntaxError{Pos: s + x, Src: string(self.buf), Code: types.ParsingError(-y)})
 			return self.err
 		} else {
 			s = y + s
 			e = x + s
 		}
+	}
 
-		// must copy string here for safety
-		self.Decoder.Reset(string(self.buf[s:e]))
-		err = self.Decoder.Decode(val)
-		if err != nil {
-			self.setErr(err)
-			return
-		}
+	// must copy string here for safety
+	self.Decoder.Reset(string(self.buf[s:e]))
+	err = self.Decoder.Decode(val)
+	if err != nil {
+		self.setErr(err)
+		return
+	}
 
-		// Keep Buffered at the exact value boundary. A whitespace-only
-		// suffix need not keep the entire pooled read buffer alive.
-		tail := self.buf[e:]
-		if len(tail) == 0 || onlySpace(tail) {
-			mem := self.buf
-			self.buf = nil
-			if len(tail) != 0 {
-				self.buf = append(self.space[:0], tail...)
-				self.savedSpace = true
-			}
-			freeBytes(mem)
-		} else {
-			self.buf = self.buf[:copy(self.buf, tail)]
-		}
+	// Keep Buffered at the exact value boundary. A short whitespace-only
+	// suffix fits inline so the pooled read buffer can be recycled without copying.
+	tail := self.buf[e:]
+	if len(tail) == 0 || (len(tail) <= len(self.space) && onlySpace(tail)) {
+		self.detachTail(e)
+	} else {
+		self.buf = self.buf[:copy(self.buf, tail)]
 		self.scanned += int64(e)
 		self.scanp = 0
-	} else if self.err == nil {
-		// More stops at a closing delimiter, but Decode requires a value.
-		self.setErr(SyntaxError{Src: string(self.buf), Pos: self.scanp, Code: types.ERR_INVALID_CHAR})
 	}
 
 	return self.err
@@ -130,6 +154,36 @@ func onlySpace(tail []byte) bool {
 		}
 	}
 	return true
+}
+
+func scanNumberEnd(buf []byte, s int) int {
+	i := s
+	if i < len(buf) && buf[i] == '-' {
+		i++
+	}
+	if i < len(buf) && buf[i] == '0' {
+		i++
+	} else {
+		for i < len(buf) && '0' <= buf[i] && buf[i] <= '9' {
+			i++
+		}
+	}
+	if i < len(buf) && buf[i] == '.' {
+		i++
+		for i < len(buf) && '0' <= buf[i] && buf[i] <= '9' {
+			i++
+		}
+	}
+	if i < len(buf) && (buf[i] == 'e' || buf[i] == 'E') {
+		i++
+		if i < len(buf) && (buf[i] == '+' || buf[i] == '-') {
+			i++
+		}
+		for i < len(buf) && '0' <= buf[i] && buf[i] <= '9' {
+			i++
+		}
+	}
+	return i
 }
 
 // InputOffset returns the input stream byte offset of the current decoder position.
@@ -150,86 +204,144 @@ func (self *StreamDecoder) More() bool {
 	if self.err != nil {
 		return false
 	}
-	c, err := self.peek()
-	return err == nil && c != ']' && c != '}'
+	pos, c, err := self.peek()
+	if err != nil {
+		return false
+	}
+	self.scanp = pos
+	return c != ']' && c != '}'
 }
 
-// More reports whether there is another element in the
-// current array or object being parsed.
+func (self *StreamDecoder) readFromReader() (int, error) {
+	if self.readErr != nil {
+		err := self.readErr
+		self.readErr = nil
+		return 0, err
+	}
+	l := len(self.buf)
+	for i := 0; i < maxConsecutiveEmptyReads; i++ {
+		n, err := self.r.Read(self.buf[l:cap(self.buf)])
+		self.buf = self.buf[:l+n]
+		if n > 0 {
+			if err != nil {
+				self.readErr = err
+			}
+			return n, nil
+		}
+		if err != nil {
+			return 0, err
+		}
+	}
+	return 0, io.ErrNoProgress
+}
+
 func (self *StreamDecoder) readMore() bool {
 	if self.err != nil {
 		return false
 	}
 
-	var err error
-	var n int
 	for {
 		// Grow buffer if not large enough.
 		l := len(self.buf)
 		realloc(&self.buf)
 
-		n, err = self.r.Read(self.buf[l:cap(self.buf)])
-		self.buf = self.buf[:l+n]
+		_, err := self.readFromReader()
 
-		self.scanp = l
-		_, empty := self.scan()
-		if !empty {
-			return true
+		for i := l; i < len(self.buf); i++ {
+			if !utils.IsSpace(self.buf[i]) {
+				return true
+			}
 		}
 
 		// buffer has been scanned, now report any error
 		if err != nil {
+			if err == io.EOF {
+				err = io.ErrUnexpectedEOF
+			}
 			self.setErr(err)
 			return false
 		}
 	}
 }
 
-func (self *StreamDecoder) setErr(err error) {
-	self.err = err
-	mem := self.buf[:0]
-	self.buf = nil
+func (self *StreamDecoder) readMoreNumber() (more bool, err error) {
+	realloc(&self.buf)
+	n, rerr := self.readFromReader()
+	if n > 0 {
+		return true, nil
+	}
+	if rerr == io.EOF {
+		return false, nil
+	}
+	return false, rerr
+}
+
+func (self *StreamDecoder) detachTail(start int) {
+	tail := self.buf[start:]
+	self.scanned += int64(start)
+	self.scanp = 0
+	if len(tail) == 0 {
+		if !self.detached {
+			freeBytes(self.buf)
+		}
+		self.buf = nil
+		self.detached = false
+		return
+	}
+	if self.detached {
+		self.buf = tail
+		return
+	}
+	mem := self.buf
+	self.buf = append(self.space[:0], tail...)
+	self.detached = true
 	freeBytes(mem)
 }
 
-func (self *StreamDecoder) peek() (byte, error) {
-	if self.savedSpace {
-		// This slice belongs to the decoder, never to bufPool.
-		self.scanned += int64(len(self.buf))
-		self.buf = nil
-		self.savedSpace = false
-	}
+func (self *StreamDecoder) setErr(err error) {
+	self.err = err
+	self.detachTail(self.scanp)
+}
+
+func (self *StreamDecoder) peek() (int, byte, error) {
 	var err error
+	pos := self.scanp
 	for {
-		c, empty := self.scan()
-		if !empty {
-			return byte(c), nil
+		for ; pos < len(self.buf); pos++ {
+			if !utils.IsSpace(self.buf[pos]) {
+				return pos, self.buf[pos], nil
+			}
 		}
 		// buffer has been scanned, now report any error
 		if err != nil {
 			self.setErr(err)
-			return 0, err
+			return 0, 0, err
 		}
+		pos -= self.scanp
 		err = self.refill()
 	}
 }
 
-func (self *StreamDecoder) scan() (byte, bool) {
-	for i := self.scanp; i < len(self.buf); i++ {
-		c := self.buf[i]
-		if utils.IsSpace(c) {
-			continue
-		}
-		self.scanp = i
-		return c, false
-	}
-	return 0, true
-}
-
 func (self *StreamDecoder) refill() error {
 	// Make room to read more into the buffer.
-	// First slide down data already consumed.
-	if self.scanp > 0 {
+	// First slide down data already consumed, restoring a pooled buffer if detached.
+	needRealloc := true
+	if self.detached {
+		tail := self.buf[self.scanp:]
+		self.scanned += int64(self.scanp)
+		self.scanp = 0
+		buf := bufPool.Get().([]byte)
+		if cap(buf) < len(tail) {
+			freeBytes(buf)
+			buf = make([]byte, len(tail), len(tail)*2)
+			copy(buf, tail)
+			needRealloc = false
+		} else {
+			buf = append(buf[:0], tail...)
+		}
+		self.buf = buf
+		self.detached = false
+	} else if self.scanp > 0 {
 		self.scanned += int64(self.scanp)
 		n := copy(self.buf, self.buf[self.scanp:])
 		self.buf = self.buf[:n]
@@ -237,12 +349,12 @@ func (self *StreamDecoder) refill() error {
 	}
 
 	// Grow buffer if not large enough.
-	realloc(&self.buf)
+	if needRealloc {
+		realloc(&self.buf)
+	}
 
 	// Read. Delay error for next iteration (after scan).
-	n, err := self.r.Read(self.buf[len(self.buf):cap(self.buf)])
-	self.buf = self.buf[0 : len(self.buf)+n]
-
+	_, err := self.readFromReader()
 	return err
 }
 

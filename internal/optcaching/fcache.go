@@ -35,7 +35,7 @@ func NewFieldCache(fields []resolver.FieldMeta) *FieldCache {
 		name := field.Name
 		f.caseSensitive[name] = i
 		foldedName := utils.FoldName(name)
-		if existingIdx, ok := f.caseInsensitive[foldedName]; !ok || i < existingIdx {
+		if _, ok := f.caseInsensitive[foldedName]; !ok {
 			f.caseInsensitive[foldedName] = i
 		}
 	}

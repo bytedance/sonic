@@ -18,10 +18,6 @@ func FoldName(name string) string {
 }
 
 func foldRune(r rune) rune {
-	// CJK Unified Ideographs have no case mappings.
-	if r >= 0x4e00 && r <= 0x9fff {
-		return r
-	}
 	// SimpleFold visits the class in ascending order and wraps to its minimum.
 	if r >= utf8.RuneSelf {
 		for {

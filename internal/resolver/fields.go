@@ -23,7 +23,6 @@ import (
 	"unicode"
 
 	"github.com/bytedance/sonic/internal/encoder/alg"
-	"github.com/bytedance/sonic/internal/utils"
 )
 
 type StdField struct {
@@ -41,9 +40,7 @@ type StdField struct {
 }
 
 type StdStructFields struct {
-	list         []StdField
-	nameIndex    map[string]*StdField
-	byFoldedName map[string]*StdField
+	list []StdField
 }
 
 func typeFields(t reflect.Type) StdStructFields {
@@ -252,17 +249,7 @@ func typeFields(t reflect.Type) StdStructFields {
 		return compare(a.index, b.index) < 0
 	})
 
-	exactNameIndex := make(map[string]*StdField, len(fields))
-	foldedNameIndex := make(map[string]*StdField, len(fields))
-	for i, field := range fields {
-		exactNameIndex[field.name] = &fields[i]
-		// For historical reasons, first folded match takes precedence.
-		folded := utils.FoldName(field.name)
-		if _, ok := foldedNameIndex[folded]; !ok {
-			foldedNameIndex[folded] = &fields[i]
-		}
-	}
-	return StdStructFields{fields, exactNameIndex, foldedNameIndex}
+	return StdStructFields{list: fields}
 }
 
 func compare(s1, s2 []int) int {

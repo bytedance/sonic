@@ -22,10 +22,30 @@ func TestFoldName(t *testing.T) {
 }
 
 func TestLookupFolded(t *testing.T) {
-	for _, name := range []string{"", "UserID", "abcΣς", "字段", "ſΣK", "µ", "\xff", strings.Repeat("A", 64), strings.Repeat("K", 65), strings.Repeat("a", 63) + "\xff"} {
-		index := map[string]int{FoldName(name): 1}
-		if i, ok := LookupFolded(index, name); !ok || i != 1 {
-			t.Errorf("missed %q", name)
+	exactCases := []struct {
+		key  string
+		name string
+	}{
+		{"", ""},
+		{"userid", "UserID"},
+		{"abc\u0393", "abcγ"},
+		{"abc\u03a3\u03a3", "abcΣς"},
+		{"字段", "字段"},
+		{"s\u03a3k", "ſΣK"},
+		{"\u00b5", "Μ"},
+		{"\ufffd", "\xff"},
+		{"\ufffd", "\ufffd"},
+		{strings.Repeat("a", 64), strings.Repeat("A", 64)},
+		{strings.Repeat("k", 65), strings.Repeat("K", 65)},
+		{strings.Repeat("a", 63) + "\ufffd", strings.Repeat("a", 63) + "\xff"},
+	}
+	for _, tc := range exactCases {
+		if got := FoldName(tc.name); got != tc.key {
+			t.Errorf("FoldName(%q) = %q, want %q", tc.name, got, tc.key)
+		}
+		index := map[string]int{tc.key: 1}
+		if i, ok := LookupFolded(index, tc.name); !ok || i != 1 {
+			t.Errorf("LookupFolded missed %q (key %q)", tc.name, tc.key)
 		}
 	}
 }

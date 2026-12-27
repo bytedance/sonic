@@ -388,13 +388,125 @@ func BenchmarkDecodeStream_Sonic(b *testing.B) {
 }
 
 func TestStreamUnexpectedCloser(t *testing.T) {
-	for _, input := range []string{"]", " \n}"} {
-		d := NewStreamDecoder(strings.NewReader(input))
+	cases := []struct {
+		input  string
+		offset int64
+		buf    string
+	}{
+		{"]", 0, "]"},
+		{" \n}", 2, "}"},
+		{"]tail", 0, "]tail"},
+		{" \n}" + strings.Repeat("x", 16), 2, "}" + strings.Repeat("x", 16)},
+	}
+	for _, tc := range cases {
+		// Explicit More() followed by Decode() commits leading whitespace.
+		d := NewStreamDecoder(strings.NewReader(tc.input))
 		require.False(t, d.More())
+		require.Equal(t, tc.offset, d.InputOffset())
+		b, err := ioutil.ReadAll(d.Buffered())
+		require.NoError(t, err)
+		require.Equal(t, tc.buf, string(b))
+
+		var v interface{}
+		err = d.Decode(&v)
+		require.IsType(t, SyntaxError{}, err)
+		require.Equal(t, tc.offset, d.InputOffset())
+		b, rerr := ioutil.ReadAll(d.Buffered())
+		require.NoError(t, rerr)
+		require.Equal(t, tc.buf, string(b))
+
+		require.False(t, d.More())
+		require.Equal(t, err, d.Decode(&v))
+		require.Equal(t, tc.offset, d.InputOffset())
+		b, rerr = ioutil.ReadAll(d.Buffered())
+		require.NoError(t, rerr)
+		require.Equal(t, tc.buf, string(b))
+
+		// Direct Decode() without More() preserves leading whitespace and offset 0.
+		d2 := NewStreamDecoder(strings.NewReader(tc.input))
+		err2 := d2.Decode(&v)
+		require.IsType(t, SyntaxError{}, err2)
+		require.Equal(t, int64(0), d2.InputOffset())
+		b2, rerr := ioutil.ReadAll(d2.Buffered())
+		require.NoError(t, rerr)
+		require.Equal(t, tc.input, string(b2))
+	}
+}
+
+func TestStreamChunkedErrors(t *testing.T) {
+	t.Run("chunked_syntax_error", func(t *testing.T) {
+		d := NewStreamDecoder(io.MultiReader(strings.NewReader(`{"x":`), strings.NewReader(`}`)))
 		var v interface{}
 		err := d.Decode(&v)
-		require.IsType(t, SyntaxError{}, err)
-		require.Equal(t, err, d.Decode(&v))
+		require.Error(t, err)
+		require.Equal(t, int64(0), d.InputOffset())
+		b, rerr := ioutil.ReadAll(d.Buffered())
+		require.NoError(t, rerr)
+		require.Equal(t, `{"x":}`, string(b))
+	})
+	t.Run("truncated_eof", func(t *testing.T) {
+		d := NewStreamDecoder(strings.NewReader(`{"x":`))
+		var v interface{}
+		require.Equal(t, io.ErrUnexpectedEOF, d.Decode(&v))
+		require.Equal(t, int64(0), d.InputOffset())
+		b, rerr := ioutil.ReadAll(d.Buffered())
+		require.NoError(t, rerr)
+		require.Equal(t, `{"x":`, string(b))
+	})
+	t.Run("reader_error", func(t *testing.T) {
+		boom := io.ErrClosedPipe
+		d := NewStreamDecoder(io.MultiReader(strings.NewReader(`{"x":`), errReader{err: boom}))
+		var v interface{}
+		require.Equal(t, boom, d.Decode(&v))
+		require.Equal(t, int64(0), d.InputOffset())
+		b, rerr := ioutil.ReadAll(d.Buffered())
+		require.NoError(t, rerr)
+		require.Equal(t, `{"x":`, string(b))
+	})
+}
+
+type errReader struct {
+	err error
+}
+
+func (e errReader) Read([]byte) (int, error) {
+	return 0, e.err
+}
+
+func TestStreamTrailingWhitespaceEOF(t *testing.T) {
+	cases := []struct {
+		name   string
+		chunks []string
+		want   string
+	}{
+		{"short", []string{"{}  "}, "  "},
+		{"chunked", []string{"{} ", " "}, "  "},
+		{"long", []string{"{}" + strings.Repeat(" ", 16)}, strings.Repeat(" ", 16)},
+		{"long_chunked", []string{"{}   ", "     ", "  \t\n"}, "          \t\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			readers := make([]io.Reader, len(tc.chunks))
+			for i, c := range tc.chunks {
+				readers[i] = strings.NewReader(c)
+			}
+			d := NewStreamDecoder(io.MultiReader(readers...))
+			var v interface{}
+			require.NoError(t, d.Decode(&v))
+			require.Equal(t, int64(2), d.InputOffset())
+
+			require.False(t, d.More())
+			require.Equal(t, int64(2), d.InputOffset())
+			b, err := ioutil.ReadAll(d.Buffered())
+			require.NoError(t, err)
+			require.Equal(t, tc.want, string(b))
+
+			require.Equal(t, io.EOF, d.Decode(&v))
+			require.Equal(t, int64(2), d.InputOffset())
+			b, err = ioutil.ReadAll(d.Buffered())
+			require.NoError(t, err)
+			require.Equal(t, tc.want, string(b))
+		})
 	}
 }
 
@@ -431,6 +543,212 @@ func TestBufferedSpaceAcrossReads(t *testing.T) {
 		require.Equal(t, int64(4+len(tail)), d.InputOffset())
 		require.Equal(t, io.EOF, d.Decode(&v))
 	}
+
+	// Exercise restoring a detached tail larger than the maximum pooled buffer
+	// without double-reallocating beyond 2*len(tail).
+	bigTail := strings.Repeat(" ", int(option.LimitBufferSize)+1024)
+	d := NewStreamDecoder(strings.NewReader("[]"))
+	d.buf = []byte(bigTail)
+	d.detached = true
+	require.NoError(t, d.refill())
+	require.False(t, d.detached)
+	require.Equal(t, 2*len(bigTail), cap(d.buf))
+	require.Equal(t, bigTail+"[]", string(d.buf))
+}
+
+func TestStreamNumberAcrossBufferBoundary(t *testing.T) {
+	// Reproduces M5: after detaching 4094 spaces from a 4096-byte buffer,
+	// refilling leaves a number split across the read boundary.
+	input := "{}" + strings.Repeat(" ", 6140) + "123"
+	d := NewStreamDecoder(strings.NewReader(input))
+	var v interface{}
+	require.NoError(t, d.Decode(&v))
+	require.NoError(t, d.Decode(&v))
+	require.Equal(t, float64(123), v)
+	require.Equal(t, io.EOF, d.Decode(&v))
+
+	// Chunked number split across reads.
+	d2 := NewStreamDecoder(io.MultiReader(strings.NewReader("1"), strings.NewReader("23"), strings.NewReader(" 45")))
+	require.NoError(t, d2.Decode(&v))
+	require.Equal(t, float64(123), v)
+	b, err := ioutil.ReadAll(d2.Buffered())
+	require.NoError(t, err)
+	require.Equal(t, " 45", string(b))
+	require.NoError(t, d2.Decode(&v))
+	require.Equal(t, float64(45), v)
+	require.Equal(t, io.EOF, d2.Decode(&v))
+
+	// Consecutive top-level values without whitespace (M6) and long whitespace (M2).
+	for _, tc := range []struct {
+		name   string
+		reader io.Reader
+		want2  interface{}
+	}{
+		{"num_then_bool", io.MultiReader(strings.NewReader("1"), strings.NewReader("true ")), true},
+		{"num_then_obj", io.MultiReader(strings.NewReader("1"), strings.NewReader("{}")), map[string]interface{}{}},
+		{"num_then_neg", io.MultiReader(strings.NewReader("1"), strings.NewReader("-2")), float64(-2)},
+		{"num_long_space_num", strings.NewReader("1" + strings.Repeat(" ", 16) + "2"), float64(2)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dec := NewStreamDecoder(tc.reader)
+			var first, second interface{}
+			require.NoError(t, dec.Decode(&first))
+			require.Equal(t, float64(1), first)
+			require.Equal(t, int64(1), dec.InputOffset())
+			require.NoError(t, dec.Decode(&second))
+			require.Equal(t, tc.want2, second)
+		})
+	}
+
+	// Leading-zero adjacent numbers must not drop the second value (single and chunked).
+	for _, tc := range []struct {
+		name   string
+		reader io.Reader
+		want1  float64
+		off1   int64
+		buf1   string
+		want2  float64
+		off2   int64
+		buf2   string
+	}{
+		{"0_then_1_chunked", io.MultiReader(strings.NewReader("0"), strings.NewReader("1 ")), 0, 1, "1 ", 1, 2, " "},
+		{"0_then_1_single", strings.NewReader("01 "), 0, 1, "1 ", 1, 2, " "},
+		{"neg0_then_2_chunked", io.MultiReader(strings.NewReader("-0"), strings.NewReader("2 ")), 0, 2, "2 ", 2, 3, " "},
+		{"neg0_then_2_single", strings.NewReader("-02 "), 0, 2, "2 ", 2, 3, " "},
+		{"0_then_12.3_chunked", io.MultiReader(strings.NewReader("0"), strings.NewReader("12.3 ")), 0, 1, "12.3 ", 12.3, 5, " "},
+		{"0_then_12.3_single", strings.NewReader("012.3 "), 0, 1, "12.3 ", 12.3, 5, " "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dec := NewStreamDecoder(tc.reader)
+			var first, second interface{}
+			require.NoError(t, dec.Decode(&first))
+			require.Equal(t, tc.want1, first)
+			require.Equal(t, tc.off1, dec.InputOffset())
+			b, err := ioutil.ReadAll(dec.Buffered())
+			require.NoError(t, err)
+			require.Equal(t, tc.buf1, string(b))
+			require.NoError(t, dec.Decode(&second))
+			require.Equal(t, tc.want2, second)
+			require.Equal(t, tc.off2, dec.InputOffset())
+			b, err = ioutil.ReadAll(dec.Buffered())
+			require.NoError(t, err)
+			require.Equal(t, tc.buf2, string(b))
+		})
+	}
+
+	// Data returned together with a non-EOF error (M7): complete value succeeds,
+	// subsequent Decode reports the error.
+	t.Run("data_with_non_eof_err", func(t *testing.T) {
+		boom := io.ErrClosedPipe
+		dec := NewStreamDecoder(&seqReader{
+			steps: []readStep{
+				{data: "1", err: nil},
+				{data: "23 ", err: boom},
+			},
+		})
+		var v interface{}
+		require.NoError(t, dec.Decode(&v))
+		require.Equal(t, float64(123), v)
+		require.Equal(t, int64(3), dec.InputOffset())
+		b, err := ioutil.ReadAll(dec.Buffered())
+		require.NoError(t, err)
+		require.Equal(t, " ", string(b))
+		require.Equal(t, boom, dec.Decode(&v))
+	})
+}
+
+type readStep struct {
+	data string
+	err  error
+}
+
+type seqReader struct {
+	steps []readStep
+	idx   int
+}
+
+func (r *seqReader) Read(p []byte) (int, error) {
+	if r.idx >= len(r.steps) {
+		return 0, io.EOF
+	}
+	st := r.steps[r.idx]
+	r.idx++
+	n := copy(p, st.data)
+	return n, st.err
+}
+
+func TestStreamSkipNonEOFSyntaxError(t *testing.T) {
+	// Invalid leading bytes (including NUL) must fail immediately with SyntaxError
+	// without calling Read again and while preserving Buffered.
+	for _, input := range []string{"x", "\x00", " \x00"} {
+		d := NewStreamDecoder(io.MultiReader(strings.NewReader(input), errReader{err: io.ErrClosedPipe}))
+		var v interface{}
+		err := d.Decode(&v)
+		require.IsType(t, SyntaxError{}, err)
+		require.Equal(t, int64(0), d.InputOffset())
+		b, rerr := ioutil.ReadAll(d.Buffered())
+		require.NoError(t, rerr)
+		require.Equal(t, input, string(b))
+	}
+}
+
+type zeroReader struct{}
+
+func (zeroReader) Read([]byte) (int, error) { return 0, nil }
+
+type emptyThenDataReader struct {
+	chunks       []string
+	emptyPerRead int
+	emptiesLeft  int
+	idx          int
+}
+
+func (r *emptyThenDataReader) Read(p []byte) (int, error) {
+	if r.idx >= len(r.chunks) {
+		return 0, io.EOF
+	}
+	if r.emptiesLeft > 0 {
+		r.emptiesLeft--
+		return 0, nil
+	}
+	n := copy(p, r.chunks[r.idx])
+	r.idx++
+	r.emptiesLeft = r.emptyPerRead
+	return n, nil
+}
+
+func TestStreamNoProgressReader(t *testing.T) {
+	var v interface{}
+	d := NewStreamDecoder(zeroReader{})
+	require.Equal(t, io.ErrNoProgress, d.Decode(&v))
+
+	d2 := NewStreamDecoder(io.MultiReader(strings.NewReader("1"), zeroReader{}))
+	require.Equal(t, io.ErrNoProgress, d2.Decode(&v))
+
+	d3 := NewStreamDecoder(io.MultiReader(strings.NewReader(`{"a":`), zeroReader{}))
+	require.Equal(t, io.ErrNoProgress, d3.Decode(&v))
+
+	// 99 consecutive empty reads before each chunk must succeed and reset the counter.
+	flaky := &emptyThenDataReader{
+		chunks:       []string{`{"a":`, `1} `, `2`},
+		emptyPerRead: maxConsecutiveEmptyReads - 1,
+		emptiesLeft:  maxConsecutiveEmptyReads - 1,
+	}
+	d4 := NewStreamDecoder(flaky)
+	require.NoError(t, d4.Decode(&v))
+	require.Equal(t, map[string]interface{}{"a": float64(1)}, v)
+	require.NoError(t, d4.Decode(&v))
+	require.Equal(t, float64(2), v)
+	require.Equal(t, io.EOF, d4.Decode(&v))
+
+	// 100 consecutive empty reads must fail with io.ErrNoProgress.
+	stalled := &emptyThenDataReader{
+		chunks:       []string{`{}`},
+		emptyPerRead: maxConsecutiveEmptyReads,
+		emptiesLeft:  maxConsecutiveEmptyReads,
+	}
+	d5 := NewStreamDecoder(stalled)
+	require.Equal(t, io.ErrNoProgress, d5.Decode(&v))
 }
 
 func BenchmarkStreamWhitespace(b *testing.B) {
