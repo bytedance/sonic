@@ -10,6 +10,21 @@ import (
 	"github.com/bytedance/sonic/internal/rt"
 )
 
+// encoding/json stores a zero element in the map before decoding an object
+// into it, so a key that appears twice in the same document, or a key that is
+// already in the destination map, never inherits anything from the value it
+// replaces. The decoders below write through the slot that mapassign returns,
+// which still holds the old element, so zero it first.
+type zeroMapElemDecoder struct {
+	elemType *rt.GoType
+	elemDec  decFunc
+}
+
+func (d *zeroMapElemDecoder) FromDom(vp unsafe.Pointer, node Node, ctx *context) error {
+	rt.ClearMemory(d.elemType, vp, d.elemType.Size)
+	return d.elemDec.FromDom(vp, node, ctx)
+}
+
 /** Decoder for most common map types: map[string]interface{}, map[string]string **/
 
 type mapEfaceDecoder struct {

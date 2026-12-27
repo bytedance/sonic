@@ -163,7 +163,7 @@ were not represented in the original catalog:
 | [`TEXT-APPEND`](../compatibility/catalog_test.go#L774) | Calls `MarshalText`, producing `"MARSHAL"` | Prefers `AppendText`, producing `"APPEND"` | Calls `MarshalText` | Go 1.27 accepted behavior change |
 | [`STRING-GONUM`](../compatibility/catalog_test.go#L578) | Independent subtests show JIT rejects `"00012"` and `"0x1_4p-2"`; OptDec decodes them as `12` and `5` | Decodes them as `12` and `5` | Same as GoStd127 | Sonic JIT v1 gap |
 | [`SYN-PREMUT`](../compatibility/catalog_test.go#L537) | JIT writes `A=1` before the later syntax error; OptDec leaves the destination unchanged | Leaves the destination unchanged | Same as GoStd127 | Sonic JIT v1 gap |
-| [`MAP-VALUE-REPLACE`](../compatibility/catalog_test.go#L561) | Merges an object into the existing map value | Replaces the map value before decoding | Same as GoStd127 | Existing SonicStd v1 gap |
+| [`MAP-VALUE-REPLACE`](../compatibility/catalog_test.go#L561) | Replaces the map value before decoding | Replaces the map value before decoding | Same as GoStd127 | Fixed in SonicStd |
 | [`MARSHAL-ERR-WRAP`](../compatibility/catalog_test.go#L621) | Returns the error from `MarshalJSON` directly | Wraps it in `*json.MarshalerError` | Wraps it in `*json.MarshalerError` | Existing SonicStd error-contract gap |
 
 `TEXT-APPEND` is the only new GoStd127-versus-LegacyStd difference in this
@@ -190,10 +190,10 @@ The remaining three cases follow directly from documented v1 options:
 
 These are not reasons to add Go 1.27 build-tag behavior. They are concrete
 `ConfigStd` correctness gaps that exist under both Go backends. Two of them are
-specific to Sonic's JIT decoder and already align under OptDec. Syntax
-prevalidation and map-value replacement have the highest application impact
-because successful earlier writes can survive an error or stale state can
-survive a successful decode.
+specific to Sonic's JIT decoder and already align under OptDec. Map-value
+replacement is fixed in both decoders; syntax prevalidation has the highest
+remaining application impact because successful earlier writes can survive an
+error.
 
 ### Additional GoStd127-versus-LegacyStd Drift
 
@@ -242,15 +242,15 @@ The cases should not all be handled by making `ConfigStd` match GoStd127:
 
 | Action | Cases | Reason |
 |---|---|---|
-| Fix in `ConfigStd` | `SYN-PREMUT` (JIT), `MAP-VALUE-REPLACE`, `STRING-GONUM` (JIT), `BASE64-ERROR` destination state, `MARSHAL-ERR-WRAP` | GoStd127 and LegacyStd agree on the core v1 behavior, or Sonic's JIT and OptDec disagree. These are Sonic compatibility or internal-consistency gaps. |
+| Fix in `ConfigStd` | `SYN-PREMUT` (JIT), `STRING-GONUM` (JIT), `BASE64-ERROR` destination state, `MARSHAL-ERR-WRAP` (`MAP-VALUE-REPLACE` is done) | GoStd127 and LegacyStd agree on the core v1 behavior, or Sonic's JIT and OptDec disagree. These are Sonic compatibility or internal-consistency gaps. |
 | Keep Sonic's stable v1 behavior | `F32-OVF`, `F64-OVF`, `STR-NULL`, `UTF8-ENC`, `TMPTR-UNJ`, `TM-KEY-QUOTE`, interface clearing, `SELF-REF` | Sonic matches LegacyStd or has safer behavior. Matching GoStd127 would silently change `ConfigStd` or copy an unsafe implementation artifact. |
 | Record GoStd127 drift; consider only for an opt-in v2 preset | broader map keys, `TEXT-APPEND`, `STRING-GONUM-PLUS`, `MAP-STRING-TEXT` | These differ between GoStd127 and LegacyStd. They should not change the classic v1 preset by toolchain version. |
 | Do not chase backend-specific error metadata | pointer-valued `MarshalerError.Type`, empty `UnsupportedValueError.Value`, root-valued `UnmarshalTypeError.Struct`, conditional `UnmarshalTypeError.Err` | The Go 1.27 default and legacy backends already disagree. Sonic should document one stable error contract instead. |
 | Evaluate as separate API work | `Decoder.Token`, public `Decoder.InputOffset`, jsontext-style streaming | These are API-surface gaps, not fixes for the Go 1.27 runtime backend. |
 
 The first implementation batch should focus on destination correctness:
-`MAP-VALUE-REPLACE`, `SYN-PREMUT`, and `BASE64-ERROR`. They can leave stale or
-partially modified application state. Numeric grammar and error wrapping are
+`SYN-PREMUT` and `BASE64-ERROR`, now that `MAP-VALUE-REPLACE` is fixed. They
+can leave stale or partially modified application state. Numeric grammar and error wrapping are
 important compatibility work but have lower state-corruption risk.
 
 ## Official Upstream Evidence
@@ -479,8 +479,8 @@ detection rather than emulating a stack overflow.
 5. Treat any future `ConfigJSONV2` contract as opt-in and test it against both
    direct `encoding/json/v2` and the Go 1.27 v1 facade.
 6. Fix backend-independent `ConfigStd` gaps such as syntax prevalidation,
-   map-value replacement, quoted numeric parsing, and marshaler error wrapping
-   independently of any JSONV2 API design.
+   quoted numeric parsing, and marshaler error wrapping independently of any
+   JSONV2 API design.
 
 ## Running the Tests
 

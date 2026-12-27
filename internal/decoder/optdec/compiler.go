@@ -321,6 +321,19 @@ func (c *compiler) compileInterface(vt reflect.Type) decFunc {
 	}
 }
 
+// compileMapElem compiles the element decoder of a map, wrapping it so that an
+// element that is already in the map is replaced instead of decoded into.
+func (c *compiler) compileMapElem(et reflect.Type) decFunc {
+	dec := c.compile(et)
+	if et.Size() == 0 {
+		return dec
+	}
+	return &zeroMapElemDecoder{
+		elemType: rt.UnpackType(et),
+		elemDec:  dec,
+	}
+}
+
 func (c *compiler) compileMap(vt reflect.Type) decFunc {
 	c.enter(vt)
 	defer c.exit(vt)
@@ -330,7 +343,7 @@ func (c *compiler) compileMap(vt reflect.Type) decFunc {
 		return &mapDecoder{
 			mapType: rt.MapType(rt.UnpackType(vt)),
 			keyDec:  decKey,
-			elemDec: c.compile(vt.Elem()),
+			elemDec: c.compileMapElem(vt.Elem()),
 		}
 	}
 
@@ -348,14 +361,14 @@ func (c *compiler) compileMap(vt reflect.Type) decFunc {
 		return &mapStrKeyDecoder{
 			mapType: mt,
 			assign:  rt.GetMapStrAssign(vt),
-			elemDec: c.compile(vt.Elem()),
+			elemDec: c.compileMapElem(vt.Elem()),
 		}
 	}
 
 	if mt.Key.IsInt64() {
 		return &mapI64KeyDecoder{
 			mapType: mt,
-			elemDec: c.compile(vt.Elem()),
+			elemDec: c.compileMapElem(vt.Elem()),
 			assign:  rt.GetMap64Assign(vt),
 		}
 	}
@@ -363,7 +376,7 @@ func (c *compiler) compileMap(vt reflect.Type) decFunc {
 	if mt.Key.IsInt32() {
 		return &mapI32KeyDecoder{
 			mapType: mt,
-			elemDec: c.compile(vt.Elem()),
+			elemDec: c.compileMapElem(vt.Elem()),
 			assign:  rt.GetMap32Assign(vt),
 		}
 	}
@@ -371,7 +384,7 @@ func (c *compiler) compileMap(vt reflect.Type) decFunc {
 	if mt.Key.IsUint64() {
 		return &mapU64KeyDecoder{
 			mapType: mt,
-			elemDec: c.compile(vt.Elem()),
+			elemDec: c.compileMapElem(vt.Elem()),
 			assign:  rt.GetMap64Assign(vt),
 		}
 	}
@@ -379,7 +392,7 @@ func (c *compiler) compileMap(vt reflect.Type) decFunc {
 	if mt.Key.IsUint32() {
 		return &mapU32KeyDecoder{
 			mapType: mt,
-			elemDec: c.compile(vt.Elem()),
+			elemDec: c.compileMapElem(vt.Elem()),
 			assign:  rt.GetMap32Assign(vt),
 		}
 	}
@@ -388,7 +401,7 @@ func (c *compiler) compileMap(vt reflect.Type) decFunc {
 	return &mapDecoder{
 		mapType: mt,
 		keyDec:  c.compileMapKey(vt),
-		elemDec: c.compile(vt.Elem()),
+		elemDec: c.compileMapElem(vt.Elem()),
 	}
 }
 

@@ -1035,6 +1035,7 @@ func (self *_Assembler) mapassign_str_fast(t reflect.Type, p obj.Addr, n obj.Add
 	self.call_go(_F_mapassign_faststr)  // CALL_GO ${fn}
 	self.Emit("MOVQ", _AX, _VP)         // MOVQ    AX, VP
 	self.mapaccess_ptr(t)
+	self.mapassign_zero_elem(t)
 }
 
 func (self *_Assembler) mapassign_call_from_AX(t reflect.Type, fn obj.Addr) {
@@ -1043,6 +1044,21 @@ func (self *_Assembler) mapassign_call_from_AX(t reflect.Type, fn obj.Addr) {
 	self.Emit("MOVQ", _VP, _BX)         // MOVQ    VP, _BX
 	self.call_go(fn)                    // CALL_GO ${fn}
 	self.Emit("MOVQ", _AX, _VP)         // MOVQ    AX, VP
+	self.mapassign_zero_elem(t)
+}
+
+// encoding/json stores a zero element in the map before decoding an object into
+// it, so a key that appears twice in the same document, or a key that is already
+// in the destination map, never inherits anything from the value it replaces.
+// mapassign hands back the slot that still holds the old element, so zero it.
+func (self *_Assembler) mapassign_zero_elem(t reflect.Type) {
+	et := t.Elem()
+	if et.Size() == 0 {
+		return
+	}
+	self.Emit("MOVQ", jit.Imm(int64(et.Size())), _BX) // MOVQ    ${et.Size()}, BX
+	self.Emit("MOVQ", _VP, _AX)                       // MOVQ    VP, AX
+	self.mem_clear_fn(rt.UnpackType(et).PtrData == 0) // CALL_GO memclr{Has,NoHeap}Pointers
 }
 
 func (self *_Assembler) mapassign_fastx(t reflect.Type, fn obj.Addr) {
