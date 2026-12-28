@@ -646,8 +646,8 @@ static always_inline long unescape(const char** src, const char* end, char* dp) 
         return -ERR_EOF;
     }
 
-    /* check for hexadecimal characters */
-    if (!unhex16_is(sp + 2)) {
+    /* check for hexadecimal characters, `\uXXXX` needs 6 bytes */
+    if (nb < 6 || !unhex16_is(sp + 2)) {
         *src += 2;
         return -ERR_INVAL;
     }
@@ -683,8 +683,8 @@ static always_inline long unescape(const char** src, const char* end, char* dp) 
         return -ERR_UNICODE;
     }
 
-    /* check the hexadecimal escape */
-    if (!unhex16_is(sp + 2)) {
+    /* check the hexadecimal escape, `\uXXXX` needs 6 bytes */
+    if (end - sp < 6 || !unhex16_is(sp + 2)) {
         *src += 2;
         return -ERR_INVAL;
     }
