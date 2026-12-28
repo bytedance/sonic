@@ -1448,20 +1448,23 @@ func (self *Node) InterfaceUseNode() (interface{}, error) {
 	}
 }
 
-// LoadAll loads the node's children
-// and ensure all its children can be READ concurrently (include its children's children)
+// LoadAll is an alias for Load.
 func (self *Node) LoadAll() error {
 	return self.Load()
 }
 
-// Load loads the node's children as parsed.
-// and ensure all its children can be READ concurrently (include its children's children)
+// Load prepares the node and its children for concurrent reads.
+// If parsing fails, Load returns the error and retains it on the node for Check.
 func (self *Node) Load() error {
 	switch self.t {
 	case _V_ARRAY_LAZY:
-		self.loadAllIndex(true)
+		if err := self.loadAllIndex(true); err != nil {
+			return err
+		}
 	case _V_OBJECT_LAZY:
-		self.loadAllKey(true)
+		if err := self.loadAllKey(true); err != nil {
+			return err
+		}
 	case V_ERROR:
 		return self
 	case V_NONE:
@@ -1646,6 +1649,15 @@ func (self *Node) skipIndexPair(index int) *Pair {
 	return nil
 }
 
+func (node *Node) loadError(parser *Parser, code types.ParsingError) error {
+	if !parser.loadOnce {
+		return parser.ExportError(code)
+	}
+	// Keep the error on the node just as parseRaw does for Load.
+	*node = *newSyntaxError(parser.syntaxError(code))
+	return node
+}
+
 func (self *Node) loadAllIndex(loadOnce bool) error {
 	if !self.isLazy() {
 		return nil
@@ -1659,7 +1671,7 @@ func (self *Node) loadAllIndex(loadOnce bool) error {
 	}
 	*self, err = parser.decodeArray(&stack.v)
 	if err != 0 {
-		return parser.ExportError(err)
+		return self.loadError(parser, err)
 	}
 	return nil
 }
@@ -1678,7 +1690,7 @@ func (self *Node) loadAllKey(loadOnce bool) error {
 		*self, err = parser.decodeObject(&stack.v)
 	}
 	if err != 0 {
-		return parser.ExportError(err)
+		return self.loadError(parser, err)
 	}
 	return nil
 }

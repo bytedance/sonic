@@ -450,10 +450,18 @@ err = sonic.UnmarshalString(node.Raw(), &user)
 import "github.com/bytedance/sonic"
 
 root, err := sonic.GetFromString(_TwitterJson)
-user := root.GetByPath("statuses", 3, "user")  // === root.Get("status").Index(3).Get("user")
-err = user.Check()
+if err != nil {
+    return err
+}
+user := root.GetByPath("statuses", 3, "user")
+if err := user.Check(); err != nil {
+    return err
+}
 
-// err = user.LoadAll() // only call this when you want to use 'user' concurrently...
+// 在并发读取前加载节点，此时可能会发现延迟解析的错误。
+if err := user.LoadAll(); err != nil {
+    return err
+}
 go someFunc(user)
 ```
 

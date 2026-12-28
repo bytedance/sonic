@@ -151,6 +151,21 @@ func stackObj() interface{} {
 	return rt.UnpackEface(a).Pack()
 }
 
+func TestLoadLazyTruncated(t *testing.T) {
+	for _, input := range []string{`[1,2`, `{"a":1,"b":2`} {
+		t.Run(input, func(t *testing.T) {
+			node, code := NewParser(input).Parse()
+			require.Zero(t, code)
+			require.NoError(t, node.Index(0).Check())
+			require.True(t, node.isLazy())
+
+			require.Error(t, node.Load())
+			require.Equal(t, V_ERROR, node.TypeSafe())
+			require.Equal(t, uint(types.ERR_EOF), node.l)
+		})
+	}
+}
+
 func TestLoadAll(t *testing.T) {
 	e := Node{}
 	err := e.Load()
@@ -1978,4 +1993,3 @@ func TestNewBytesEmpty(t *testing.T) {
 		}
 	}
 }
-

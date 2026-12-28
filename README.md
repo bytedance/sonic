@@ -452,10 +452,18 @@ Even if you don't have any schema, use `ast.Node` as the container of generic va
 import "github.com/bytedance/sonic"
 
 root, err := sonic.GetFromString(_TwitterJson)
-user := root.GetByPath("statuses", 3, "user")  // === root.Get("status").Index(3).Get("user")
-err = user.Check()
+if err != nil {
+    return err
+}
+user := root.GetByPath("statuses", 3, "user")
+if err := user.Check(); err != nil {
+    return err
+}
 
-// err = user.LoadAll() // only call this when you want to use 'user' concurrently...
+// Loading for concurrent reads can reveal a deferred parse error.
+if err := user.LoadAll(); err != nil {
+    return err
+}
 go someFunc(user)
 ```
 
