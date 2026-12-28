@@ -19,6 +19,7 @@ package alg
 import (
 	"bytes"
 	"encoding/json"
+	"math"
 	"math/rand"
 	"reflect"
 	"strconv"
@@ -214,5 +215,23 @@ func TestQuote(t *testing.T) {
 				t.Errorf("Quote() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestFtoaNegativeZero(t *testing.T) {
+	negZero := math.Copysign(0, -1)
+	for _, tc := range []struct {
+		name string
+		got  []byte
+		want string
+	}{
+		{"f64/+zero", F64toa(nil, 0), "0"},
+		{"f64/-zero", F64toa(nil, negZero), "-0"},
+		{"f32/+zero", F32toa(nil, 0), "0"},
+		{"f32/-zero", F32toa(nil, float32(negZero)), "-0"},
+	} {
+		if string(tc.got) != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, tc.got, tc.want)
+		}
 	}
 }
