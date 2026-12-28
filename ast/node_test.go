@@ -280,6 +280,28 @@ func TestIndexOrGetWithIdx(t *testing.T) {
 	}
 }
 
+func TestIndexOrGetWithIdxAfterUnset(t *testing.T) {
+	for _, size := range []int{4, _Threshold_Index + 2} {
+		root := NewObject(makePairs(size))
+		for _, key := range []string{"0", strconv.Itoa(size - 2)} {
+			ok, err := root.Unset(key)
+			require.NoError(t, err)
+			require.True(t, ok)
+		}
+		for want := 0; want < size-2; want++ {
+			key := root.IndexPair(want).Key
+			for _, hint := range []int{0, size - 1, -1, want} {
+				value, idx := root.IndexOrGetWithIdx(hint, key)
+				require.Equal(t, want, idx)
+				require.Same(t, root.Index(idx), value)
+			}
+		}
+		missing, idx := root.IndexOrGetWithIdx(0, "absent")
+		require.Nil(t, missing)
+		require.Equal(t, -1, idx)
+	}
+}
+
 func TestTypeCast(t *testing.T) {
 	type tcase struct {
 		method string
@@ -1978,4 +2000,3 @@ func TestNewBytesEmpty(t *testing.T) {
 		}
 	}
 }
-
