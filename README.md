@@ -9,7 +9,8 @@ A blazingly fast JSON serializing &amp; deserializing library, accelerated by JI
 - Go: 1.18~1.27
   - Notice: Go1.24.0 is not supported due to the [issue](https://github.com/golang/go/issues/71672); please use a higher Go version or pass the build flag `-ldflags="-checklinkname=0"`.
 - OS: Linux / MacOS / Windows
-- CPU: AMD64 / (ARM64, need go1.20 above)
+- CPU: AMD64 / ARM64 (`go1.20+`) / RISC-V 64 (`go1.26+` with `GORISCV64=rva22u64` or `rva23u64`; `-tags=sonic_scalar` on `go1.21+`)
+  - RISC-V 64 notes: `rva22u64` uses scalar + Zbb assembly, `rva23u64` enables RVV 1.0 vector kernels; `rva20u64`, Go `<1.21`, or `-tags=sonic_compat` fall back to `encoding/json` (use `-tags=sonic_compat` if you rely on stdlib `decoder.StreamDecoder.Token()`).
 
 ## Features
 

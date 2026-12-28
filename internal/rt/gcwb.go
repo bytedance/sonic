@@ -1,5 +1,4 @@
-//go:build go1.21 && !go1.28
-// +build go1.21,!go1.28
+//go:build !(riscv64 && go1.21) && go1.21 && !go1.28
 
 /*
  * Copyright 2021 ByteDance Inc.

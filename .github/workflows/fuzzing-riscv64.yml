@@ -1,0 +1,65 @@
+name: Fuzz Test Linux-RISCV64
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - name: rva22u64
+            goriscv64: rva22u64
+            qemu_cpu: rv64,zba=true,zbb=true,zbs=true
+          - name: rva23u64
+            goriscv64: rva23u64
+            qemu_cpu: rv64,v=true,vlen=128,zba=true,zbb=true,zbs=true,zicond=true,zfa=true,zfhmin=true,zcb=true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install QEMU user-mode and binfmt_misc for riscv64
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-user qemu-user-binfmt
+          if [ ! -f /proc/sys/fs/binfmt_misc/qemu-riscv64 ]; then
+            sudo systemctl restart systemd-binfmt || true
+          fi
+          cat /proc/sys/fs/binfmt_misc/qemu-riscv64
+      - name: Set up Go 1.26
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+          cache: true
+      - name: Cache Go modules
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ${{ github.workspace }}/go.sum
+          key: ${{ runner.os }}-riscv64-fuzz-go-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-riscv64-fuzz-go-
+      - name: Fuzz sonic (RISC-V 64 ${{ matrix.name }})
+        env:
+          GOOS: linux
+          GOARCH: riscv64
+          GORISCV64: ${{ matrix.goriscv64 }}
+          QEMU_CPU: ${{ matrix.qemu_cpu }}
+          CGO_ENABLED: "0"
+          SONIC_FUZZ_MEM_LIMIT: "2"
+          SONIC_NO_ASYNC_GC: "1"
+          GOMAXPROCS: "2"
+        run: |
+          cd fuzz
+          go test -fuzz=^FuzzMain$ -fuzztime=15m -v .
+      - name: Upload failing fuzz corpus
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: riscv64-fuzz-failure-${{ matrix.name }}
+          path: fuzz/testdata/fuzz/FuzzMain/
+          if-no-files-found: ignore

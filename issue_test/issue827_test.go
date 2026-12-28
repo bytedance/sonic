@@ -1,3 +1,5 @@
+//go:build !(riscv64 && go1.21)
+
 /**
  * Copyright 2025 ByteDance Inc.
  *

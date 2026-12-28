@@ -56,6 +56,37 @@ for arc in "${CPU_ARCS[@]}"; do
 
         # Execute asm2asm tool
         python3 $TOOL_DIR/asm2asm.py -r $out_dir/${base_name}.go $asm_file
+
+        # Exclude riscv64 && go1.21 from generated *_subr.go wrappers so repo-wide
+        # riscv64 builds do not compile x86 native packages.
+        python3 - "$out_dir/${base_name}_subr.go" <<'PY'
+import sys
+from pathlib import Path
+
+p = Path(sys.argv[1])
+if not p.exists():
+    sys.exit(0)
+lines = p.read_text(encoding="utf-8").splitlines(keepends=True)
+guard = "!(riscv64 && go1.21)"
+if lines and lines[0].startswith("//go:build "):
+    expr = lines[0][len("//go:build "):].strip()
+    if guard not in expr:
+        wrapped = f"({expr})" if "||" in expr else expr
+        lines[0] = f"//go:build {guard} && {wrapped}\n"
+    if len(lines) > 1 and lines[1].startswith("// +build "):
+        del lines[1]
+    p.write_text("".join(lines), encoding="utf-8")
+elif lines and lines[0].startswith("// +build "):
+    terms = lines[0][len("// +build "):].strip().split()
+    or_parts = []
+    for t in terms:
+        parts = t.split(",")
+        or_parts.append("(" + " && ".join(parts) + ")" if len(parts) > 1 else parts[0])
+    expr = " || ".join(or_parts)
+    wrapped = f"({expr})" if "||" in expr else expr
+    lines[0] = f"//go:build {guard} && {wrapped}\n"
+    p.write_text("".join(lines), encoding="utf-8")
+PY
     done
 
     # should check the output assembly files

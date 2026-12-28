@@ -1,0 +1,162 @@
+name: RISC-V 64 Test
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  riscv64-build-matrix:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        go-version: ['1.20.x', '1.21.x', '1.25.x', '1.26.x', '1.27.x']
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Go ${{ matrix.go-version }}
+        uses: actions/setup-go@v6
+        with:
+          go-version: ${{ matrix.go-version }}
+          cache: true
+      - name: Check RISC-V 64 profile selection and dependency matrix
+        run: ./scripts/test-riscv-build.sh
+      - name: Check internal/riscv code generators are in sync
+        if: matrix.go-version == '1.27.x'
+        run: |
+          (cd internal/riscv/encoder/vm && go run gen_struct_fields.go -check)
+          (cd internal/riscv/encoder/alg && go run gen_quote_spec.go)
+          (cd internal/riscv/decoder/optdec && go run gen_structs_obj.go)
+          git diff --exit-code
+
+  riscv64-qemu:
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: go1.27-rva22u64
+            go_version: '1.27.x'
+            goriscv64: rva22u64
+            tags: ""
+            qemu_cpu: rv64,zba=true,zbb=true,zbs=true
+            alt_compat_exp: nojsonv2
+            run_noinline: true
+            upload_coverage: true
+          - name: go1.27-rva23u64
+            go_version: '1.27.x'
+            goriscv64: rva23u64
+            tags: ""
+            qemu_cpu: rv64,v=true,vlen=128,zba=true,zbb=true,zbs=true,zicond=true,zfa=true,zfhmin=true,zcb=true
+            alt_compat_exp: nojsonv2
+            run_noinline: true
+            upload_coverage: true
+          - name: go1.27-rva20u64-fallback
+            go_version: '1.27.x'
+            goriscv64: rva20u64
+            tags: ""
+            qemu_cpu: rv64
+            alt_compat_exp: nojsonv2
+            run_noinline: false
+            upload_coverage: false
+          - name: go1.27-sonic-scalar
+            go_version: '1.27.x'
+            goriscv64: rva20u64
+            tags: sonic_scalar
+            qemu_cpu: rv64
+            alt_compat_exp: nojsonv2
+            run_noinline: false
+            upload_coverage: false
+          - name: go1.27-sonic-compat
+            go_version: '1.27.x'
+            goriscv64: rva22u64
+            tags: sonic_compat
+            qemu_cpu: rv64,zba=true,zbb=true,zbs=true
+            alt_compat_exp: nojsonv2
+            run_noinline: false
+            upload_coverage: false
+          - name: go1.26-rva22u64
+            go_version: '1.26.x'
+            goriscv64: rva22u64
+            tags: ""
+            qemu_cpu: rv64,zba=true,zbb=true,zbs=true
+            alt_compat_exp: jsonv2
+            run_noinline: true
+            upload_coverage: false
+          - name: go1.26-rva23u64
+            go_version: '1.26.x'
+            goriscv64: rva23u64
+            tags: ""
+            qemu_cpu: rv64,v=true,vlen=128,zba=true,zbb=true,zbs=true,zicond=true,zfa=true,zfhmin=true,zcb=true
+            alt_compat_exp: jsonv2
+            run_noinline: true
+            upload_coverage: false
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install QEMU user-mode and binfmt_misc for riscv64
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-user qemu-user-binfmt
+          if [ ! -f /proc/sys/fs/binfmt_misc/qemu-riscv64 ]; then
+            sudo systemctl restart systemd-binfmt || true
+          fi
+          cat /proc/sys/fs/binfmt_misc/qemu-riscv64
+      - name: Set up Go ${{ matrix.go_version }}
+        uses: actions/setup-go@v6
+        with:
+          go-version: ${{ matrix.go_version }}
+          cache: true
+      - name: Cache Go modules
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ${{ github.workspace }}/go.sum
+          key: ${{ runner.os }}-riscv64-go-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-riscv64-go-
+      - name: Cross-compile and run QEMU tests (${{ matrix.name }})
+        env:
+          GOOS: linux
+          GOARCH: riscv64
+          GORISCV64: ${{ matrix.goriscv64 }}
+          QEMU_CPU: ${{ matrix.qemu_cpu }}
+          CGO_ENABLED: "0"
+          SONIC_NO_ASYNC_GC: "1"
+        run: |
+          EXEC_WRAPPER="$(mktemp)"
+          trap 'rm -f "${EXEC_WRAPPER}"' EXIT
+          cat > "${EXEC_WRAPPER}" <<'EOF'
+          #!/usr/bin/env bash
+          exec qemu-riscv64 -cpu "${QEMU_CPU}" "$@"
+          EOF
+          chmod +x "${EXEC_WRAPPER}"
+
+          TAG_ARGS=()
+          if [ -n "${{ matrix.tags }}" ]; then
+            TAG_ARGS=(-tags="${{ matrix.tags }}")
+          fi
+          COVER_ARGS=()
+          if [ "${{ matrix.upload_coverage }}" = "true" ]; then
+            COVER_ARGS=(-covermode=atomic -coverprofile=coverage-riscv64.txt)
+          fi
+
+          GOMAXPROCS=2 go test -exec="${EXEC_WRAPPER}" -timeout=20m -count=1 "${TAG_ARGS[@]}" "${COVER_ARGS[@]}" ./...
+          GOMAXPROCS=2 go test -exec="${EXEC_WRAPPER}" -timeout=20m -count=1 "${TAG_ARGS[@]}" ./issue_test ./generic_test ./compatibility ./external_jsonlib_test/unit_test
+          GOEXPERIMENT=${{ matrix.alt_compat_exp }} GOMAXPROCS=2 go test -exec="${EXEC_WRAPPER}" -timeout=20m -count=1 "${TAG_ARGS[@]}" ./compatibility
+
+          if [ "${{ matrix.run_noinline }}" = "true" ]; then
+            GOMAXPROCS=2 go test -exec="${EXEC_WRAPPER}" -timeout=20m -gcflags="all=-l" -count=1 "${TAG_ARGS[@]}" . ./decoder ./encoder ./ast
+          fi
+      - name: Codecov
+        if: matrix.upload_coverage
+        uses: codecov/codecov-action@v5
+        with:
+          use_oidc: true
+          files: ./coverage-riscv64.txt
+          flags: riscv64,${{ matrix.name }}
+          fail_ci_if_error: false

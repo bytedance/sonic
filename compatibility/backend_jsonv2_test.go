@@ -1,5 +1,4 @@
-//go:build goexperiment.jsonv2
-// +build goexperiment.jsonv2
+//go:build !(riscv64 && go1.21) && goexperiment.jsonv2
 
 /*
  * Copyright 2026 ByteDance Inc.

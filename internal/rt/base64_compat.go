@@ -1,5 +1,4 @@
-//go:build !amd64 || !go1.17 || go1.28
-// +build !amd64 !go1.17 go1.28
+//go:build !(riscv64 && go1.21) && (!amd64 || !go1.17 || go1.28)
 
 package rt
 

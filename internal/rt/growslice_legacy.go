@@ -1,5 +1,4 @@
-//go:build go1.16 && !go1.20
-// +build go1.16,!go1.20
+//go:build !(riscv64 && go1.21) && go1.16 && !go1.20
 
 /*
  * Copyright 2021 ByteDance Inc.
