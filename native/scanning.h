@@ -453,6 +453,7 @@ static always_inline ssize_t advance_string_validate(const GoString *src, long p
     char     ch;
     uint64_t m0, m1, m2;
     uint64_t es, fe, os;
+    uint64_t me = 0;
     uint64_t cr = 0;
     long     qp = 0;
     long     np = 0;
@@ -508,7 +509,23 @@ static always_inline ssize_t advance_string_validate(const GoString *src, long p
     fe  = (m1 << 1) | cr;           \
     os  = (m1 & ~fe) & ODD_MASK;    \
     es  = add(os, m1, &cr) << 1;    \
-    m0 &= ~(fe & (es ^ EVEN_MASK));
+    me  = fe & (es ^ EVEN_MASK);    \
+    m0 &= ~me;
+
+/* validate every escape sequence of the block that begins before `lim`, `me`
+ * holds the position of the character each one escapes */
+#define esc_mask_validate(lim)                                      \
+    while (me != 0) {                                               \
+        long ei = __builtin_ctzll(me);                              \
+        if (ei >= (lim)) {                                          \
+            break;                                                  \
+        }                                                           \
+        ssize_t ec = advance_escape_validate(src, sp - ss + ei, ep); \
+        if (ec < 0) {                                               \
+            return ec;                                              \
+        }                                                           \
+        me &= me - 1;                                               \
+    }
 
     /* 64-byte SIMD loop */
     while (likely(nb >= 64)) {
@@ -553,12 +570,18 @@ static always_inline ssize_t advance_string_validate(const GoString *src, long p
         }
 
         /** mask all the escaped quotes */
+        me = 0;
         if (unlikely(m1 != 0 || cr != 0)) {
             m0_mask(add64)
         }
 
         qp = m0 ? __builtin_ctzll(m0) : 64;
         np = m2 ? __builtin_ctzll(m2) : 64;
+
+        /* validate the escape sequences that precede the end quote */
+        if (unlikely(me != 0)) {
+            esc_mask_validate(qp < np ? qp : np)
+        }
        
         /* get the position of end quote */
         if (m0 != 0) {
@@ -613,12 +636,18 @@ static always_inline ssize_t advance_string_validate(const GoString *src, long p
         }
 
         /** mask all the escaped quotes */
+        me = 0;
         if (unlikely(m1 != 0 || cr != 0)) {
             m0_mask(add32)
         }
        
         qp = m0 ? __builtin_ctzll(m0) : 64;
         np = m2 ? __builtin_ctzll(m2) : 64;
+
+        /* validate the escape sequences that precede the end quote */
+        if (unlikely(me != 0)) {
+            esc_mask_validate(qp < np ? qp : np)
+        }
        
         /* get the position of end quote */
         if (m0 != 0) {
@@ -645,7 +674,12 @@ static always_inline ssize_t advance_string_validate(const GoString *src, long p
         if (nb == 0) {
             return -ERR_EOF;
         } else {
+            ssize_t ec;
+
             ep_setc()
+            if ((ec = advance_escape_validate(src, sp - ss, ep)) < 0) {
+                return ec;
+            }
             sp++, nb--;
         }
     }
@@ -693,6 +727,7 @@ static always_inline ssize_t advance_string_validate(const GoString *src, long p
 #undef ep_setx
 #undef ep_seterr
 #undef m0_mask
+#undef esc_mask_validate
 }
 
 static always_inline ssize_t advance_string(const GoString *src, long p, int64_t *ep, uint64_t flags) {
