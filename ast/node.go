@@ -968,6 +968,13 @@ func (self *Node) Move(dst, src int) error {
 		return err
 	}
 
+	// dst and src are logical indexes, so validate them against the
+	// logical length before translating them to storage positions.
+	// An out-of-range index is a no-op, as in linkedNodes.MoveOne.
+	if dst < 0 || src < 0 || dst >= self.len() || src >= self.len() {
+		return nil
+	}
+
 	// check if any unset node exists
 	if l := s.Len(); self.len() != l {
 		di, si := dst, src
