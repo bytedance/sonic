@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bytedance/sonic/internal/native/types"
 	"github.com/bytedance/sonic/internal/rt"
@@ -143,6 +144,45 @@ func TestNodeSortKeys2(t *testing.T) {
 	t.Run("recurse", func(t *testing.T) {
 		require.NoError(t, root.SortKeys(true))
 	})
+}
+
+func TestLoadSyntaxErrorKeepsLock(t *testing.T) {
+	// skip() does not look inside strings, so this is accepted as a raw node
+	// but fails when the first read parses it.
+	const src = `{"a":"\x"}`
+
+	for _, c := range []struct {
+		name string
+		node func() Node
+	}{
+		{"NewRawConcurrentRead", func() Node { return NewRawConcurrentRead(src) }},
+		{"Load", func() Node {
+			n := NewRaw(src)
+			_ = n.Load()
+			return n
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			n := c.node()
+			m := n.m
+			require.NotNil(t, m)
+
+			require.Error(t, n.Get("a").Check())
+			require.Same(t, m, n.m)
+
+			done := make(chan struct{})
+			go func() {
+				m.RLock()
+				m.RUnlock()
+				close(done)
+			}()
+			select {
+			case <-done:
+			case <-time.After(time.Second):
+				t.Fatal("node is still write-locked after a failed parse")
+			}
+		})
+	}
 }
 
 //go:noinline

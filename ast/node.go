@@ -2026,22 +2026,22 @@ func (self *Node) parseRaw(full bool) {
 	}
 	raw := self.toString()
 	parser := NewParserObj(raw)
+	var n Node
 	var e types.ParsingError
 	if full {
 		parser.noLazy = true
-		*self, e = parser.Parse()
+		n, e = parser.Parse()
 	} else if lock {
-		var n Node
 		parser.noLazy = true
 		parser.loadOnce = true
 		n, e = parser.Parse()
-		self.assign(n)
 	} else {
-		*self, e = parser.Parse()
+		n, e = parser.Parse()
 	}
 	if e != 0 {
-		*self = *newSyntaxError(parser.syntaxError(e))
+		n = *newSyntaxError(parser.syntaxError(e))
 	}
+	self.assign(n)
 }
 
 func (self *Node) assign(n Node) {
