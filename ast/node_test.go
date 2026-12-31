@@ -1828,6 +1828,14 @@ func TestNode_Move(t *testing.T) {
 	if ex, e := us2.UnsetByIndex(3); !ex || e != nil {
 		t.Fail()
 	}
+	var us3 = NewRaw(`["1","a","b","c"]`)
+	if ex, e := us3.UnsetByIndex(0); !ex || e != nil {
+		t.Fail()
+	}
+	var us4 = NewRaw(`["1","a","b","c"]`)
+	if ex, e := us4.UnsetByIndex(0); !ex || e != nil {
+		t.Fail()
+	}
 	tests := []struct {
 		name    string
 		in      Node
@@ -1882,6 +1890,22 @@ func TestNode_Move(t *testing.T) {
 			src:     2,
 			dst:     0,
 			out:     NewArray([]Node{NewString("c"), NewString("a"), NewString("b")}),
+			wantErr: false,
+		},
+		{
+			name:    "unset over dst index",
+			in:      us3,
+			src:     0,
+			dst:     3,
+			out:     NewArray([]Node{NewString("a"), NewString("b"), NewString("c")}),
+			wantErr: false,
+		},
+		{
+			name:    "unset over src index",
+			in:      us4,
+			src:     3,
+			dst:     0,
+			out:     NewArray([]Node{NewString("a"), NewString("b"), NewString("c")}),
 			wantErr: false,
 		},
 		{
