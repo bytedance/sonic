@@ -17,13 +17,9 @@
 package ast
 
 import (
-	"encoding/base64"
-	"runtime"
 	"strconv"
-	"unsafe"
 
 	"github.com/bytedance/sonic/internal/native/types"
-	"github.com/bytedance/sonic/internal/rt"
 	"github.com/bytedance/sonic/internal/utils"
 	"github.com/bytedance/sonic/unquote"
 )
@@ -38,25 +34,13 @@ const (
 	bytesArray  = "[]"
 )
 
-//go:nocheckptr
 func skipBlank(src string, pos int) int {
-	// Keep scan addresses as integers. A pointer at or past the end of the
-	// allocation may be shared across calls after inlining and scanned by GC.
-	base := uintptr((*rt.GoString)(unsafe.Pointer(&src)).Ptr)
-	sp := base + uintptr(pos)
-	se := base + uintptr(len(src))
-
-	for sp < se {
-		if !utils.IsSpace(*(*byte)(unsafe.Pointer(sp))) {
-			break
+	for ; pos < len(src); pos++ {
+		if !utils.IsSpace(src[pos]) {
+			return pos
 		}
-		sp += 1
 	}
-	if sp >= se {
-		return -int(types.ERR_EOF)
-	}
-	runtime.KeepAlive(src)
-	return int(sp - uintptr(rt.IndexChar(src, 0)))
+	return -int(types.ERR_EOF)
 }
 
 func decodeNull(src string, pos int) (ret int) {
@@ -95,77 +79,36 @@ func decodeFalse(src string, pos int) (ret int) {
 	return -int(types.ERR_INVALID_CHAR)
 }
 
-//go:nocheckptr
-func decodeString(src string, pos int) (ret int, v string) {
-	ret, ep := skipString(src, pos)
-	if ep == -1 {
-		(*rt.GoString)(unsafe.Pointer(&v)).Ptr = rt.IndexChar(src, pos+1)
-		(*rt.GoString)(unsafe.Pointer(&v)).Len = ret - pos - 2
-		return ret, v
-	}
-
-	result, err := unquote.String(src[pos:ret])
-	if err != 0 {
-		return -int(types.ERR_INVALID_CHAR), ""
-	}
-
-	runtime.KeepAlive(src)
-	return ret, result
-}
-
-func decodeBinary(src string, pos int) (ret int, v []byte) {
-	var vv string
-	ret, vv = decodeString(src, pos)
-	if ret < 0 {
-		return ret, nil
-	}
-	var err error
-	v, err = base64.StdEncoding.DecodeString(vv)
-	if err != nil {
-		return -int(types.ERR_INVALID_CHAR), nil
-	}
-	return ret, v
-}
-
 func isDigit(c byte) bool {
 	return c >= '0' && c <= '9'
 }
 
-//go:nocheckptr
 func decodeInt64(src string, pos int) (ret int, v int64, err error) {
-	base := uintptr((*rt.GoString)(unsafe.Pointer(&src)).Ptr)
-	sp := base + uintptr(pos)
-	ss := sp
-	se := base + uintptr(len(src))
-	if sp >= se {
+	if pos >= len(src) {
 		return -int(types.ERR_EOF), 0, nil
 	}
 
-	if c := *(*byte)(unsafe.Pointer(sp)); c == '-' {
-		sp += 1
+	ret = pos
+	if src[ret] == '-' {
+		ret++
 	}
-	if sp == se {
+	if ret == len(src) {
 		return -int(types.ERR_EOF), 0, nil
 	}
 
-	for ; sp < se; sp += uintptr(1) {
-		if !isDigit(*(*byte)(unsafe.Pointer(sp))) {
+	for ; ret < len(src); ret++ {
+		if !isDigit(src[ret]) {
 			break
 		}
 	}
 
-	if sp < se {
-		if c := *(*byte)(unsafe.Pointer(sp)); c == '.' || c == 'e' || c == 'E' {
+	if ret < len(src) {
+		if c := src[ret]; c == '.' || c == 'e' || c == 'E' {
 			return -int(types.ERR_INVALID_NUMBER_FMT), 0, nil
 		}
 	}
 
-	var vv string
-	ret = int(uintptr(sp) - uintptr((*rt.GoString)(unsafe.Pointer(&src)).Ptr))
-	(*rt.GoString)(unsafe.Pointer(&vv)).Ptr = unsafe.Pointer(ss)
-	(*rt.GoString)(unsafe.Pointer(&vv)).Len = ret - pos
-
-	v, err = strconv.ParseInt(vv, 10, 64)
+	v, err = strconv.ParseInt(src[pos:ret], 10, 64)
 	if err != nil {
 		//NOTICE: allow overflow here
 		if err.(*strconv.NumError).Err == strconv.ErrRange {
@@ -174,7 +117,6 @@ func decodeInt64(src string, pos int) (ret int, v int64, err error) {
 		return -int(types.ERR_INVALID_CHAR), 0, err
 	}
 
-	runtime.KeepAlive(src)
 	return ret, v, nil
 }
 
@@ -182,35 +124,26 @@ func isNumberChars(c byte) bool {
 	return (c >= '0' && c <= '9') || c == '+' || c == '-' || c == 'e' || c == 'E' || c == '.'
 }
 
-//go:nocheckptr
 func decodeFloat64(src string, pos int) (ret int, v float64, err error) {
-	base := uintptr((*rt.GoString)(unsafe.Pointer(&src)).Ptr)
-	sp := base + uintptr(pos)
-	ss := sp
-	se := base + uintptr(len(src))
-	if sp >= se {
+	if pos >= len(src) {
 		return -int(types.ERR_EOF), 0, nil
 	}
 
-	if c := *(*byte)(unsafe.Pointer(sp)); c == '-' {
-		sp += 1
+	ret = pos
+	if src[ret] == '-' {
+		ret++
 	}
-	if sp == se {
+	if ret == len(src) {
 		return -int(types.ERR_EOF), 0, nil
 	}
 
-	for ; sp < se; sp += uintptr(1) {
-		if !isNumberChars(*(*byte)(unsafe.Pointer(sp))) {
+	for ; ret < len(src); ret++ {
+		if !isNumberChars(src[ret]) {
 			break
 		}
 	}
 
-	var vv string
-	ret = int(uintptr(sp) - uintptr((*rt.GoString)(unsafe.Pointer(&src)).Ptr))
-	(*rt.GoString)(unsafe.Pointer(&vv)).Ptr = unsafe.Pointer(ss)
-	(*rt.GoString)(unsafe.Pointer(&vv)).Len = ret - pos
-
-	v, err = strconv.ParseFloat(vv, 64)
+	v, err = strconv.ParseFloat(src[pos:ret], 64)
 	if err != nil {
 		//NOTICE: allow overflow here
 		if err.(*strconv.NumError).Err == strconv.ErrRange {
@@ -219,7 +152,6 @@ func decodeFloat64(src string, pos int) (ret int, v float64, err error) {
 		return -int(types.ERR_INVALID_CHAR), 0, err
 	}
 
-	runtime.KeepAlive(src)
 	return ret, v, nil
 }
 
@@ -288,70 +220,58 @@ func decodeValue(src string, pos int, skipnum bool) (ret int, v types.JsonState)
 	}
 }
 
-//go:nocheckptr
 func skipNumber(src string, pos int) (ret int) {
 	return utils.SkipNumber(src, pos)
 }
 
-//go:nocheckptr
 func skipString(src string, pos int) (ret int, ep int) {
 	if pos+1 >= len(src) {
 		return -int(types.ERR_EOF), -1
 	}
 
-	base := uintptr((*rt.GoString)(unsafe.Pointer(&src)).Ptr)
-	sp := base + uintptr(pos)
-	se := base + uintptr(len(src))
-
 	// not start with quote
-	if *(*byte)(unsafe.Pointer(sp)) != '"' {
+	if src[pos] != '"' {
 		return -int(types.ERR_INVALID_CHAR), -1
 	}
-	sp += 1
+	pos++
 
 	ep = -1
-	for sp < se {
-		c := *(*byte)(unsafe.Pointer(sp))
+	for pos < len(src) {
+		c := src[pos]
 		if c == '\\' {
 			if ep == -1 {
-				ep = int(uintptr(sp) - uintptr((*rt.GoString)(unsafe.Pointer(&src)).Ptr))
+				ep = pos
 			}
-			sp += 2
+			pos += 2
 			continue
 		}
-		sp += 1
+		pos++
 		if c == '"' {
-			return int(uintptr(sp) - uintptr((*rt.GoString)(unsafe.Pointer(&src)).Ptr)), ep
+			return pos, ep
 		}
 	}
 
-	runtime.KeepAlive(src)
 	// not found the closed quote until EOF
 	return -int(types.ERR_EOF), -1
 }
 
-//go:nocheckptr
 func skipPair(src string, pos int, lchar byte, rchar byte) (ret int) {
 	if pos+1 >= len(src) {
 		return -int(types.ERR_EOF)
 	}
 
-	base := uintptr((*rt.GoString)(unsafe.Pointer(&src)).Ptr)
-	sp := base + uintptr(pos)
-	se := base + uintptr(len(src))
-
-	if *(*byte)(unsafe.Pointer(sp)) != lchar {
+	if src[pos] != lchar {
 		return -int(types.ERR_INVALID_CHAR)
 	}
 
-	sp += 1
+	pos++
 	nbrace := 1
 	inquote := false
 
-	for sp < se {
-		c := *(*byte)(unsafe.Pointer(sp))
+	for pos < len(src) {
+		c := src[pos]
 		if c == '\\' {
-			sp += 2
+			pos += 2
 			continue
 		} else if c == '"' {
 			inquote = !inquote
@@ -363,20 +283,19 @@ func skipPair(src string, pos int, lchar byte, rchar byte) (ret int) {
 			if !inquote {
 				nbrace -= 1
 				if nbrace == 0 {
-					sp += 1
+					pos++
 					break
 				}
 			}
 		}
-		sp += 1
+		pos++
 	}
 
 	if nbrace != 0 {
 		return -int(types.ERR_INVALID_CHAR)
 	}
 
-	runtime.KeepAlive(src)
-	return int(uintptr(sp) - uintptr((*rt.GoString)(unsafe.Pointer(&src)).Ptr))
+	return pos
 }
 
 func skipValueFast(src string, pos int) (ret int, start int) {
