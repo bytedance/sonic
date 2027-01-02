@@ -17,10 +17,12 @@
 package encoder
 
 import (
+	"encoding/json"
 	"reflect"
 	"testing"
 	"unsafe"
 
+	"github.com/bytedance/sonic/internal/encoder/ir"
 	"github.com/bytedance/sonic/internal/rt"
 	"github.com/bytedance/sonic/option"
 	"github.com/stretchr/testify/assert"
@@ -72,4 +74,36 @@ func TestPretouchTypeVM(t *testing.T) {
 	assert.Contains(t, sub, reflect.TypeOf(subA{}))
 	assert.Contains(t, sub, reflect.TypeOf(subB{}))
 	assert.Contains(t, sub, reflect.TypeOf(subC{}))
+}
+
+func TestCompiler_MapJsonNumberKeyEmitsOpStr(t *testing.T) {
+	p, err := NewCompiler().Compile(reflect.TypeOf(map[json.Number]int{}), false)
+	assert.NoError(t, err)
+
+	var strOps, numOps int
+	for _, ins := range p {
+		switch ins.Op() {
+		case ir.OP_str:
+			strOps++
+		case ir.OP_number:
+			numOps++
+		}
+	}
+	assert.Equal(t, 2, strOps, "map[json.Number]int should emit OP_str for both first and subsequent keys")
+	assert.Equal(t, 0, numOps, "map[json.Number]int must not emit OP_number for map keys")
+
+	p2, err := NewCompiler().Compile(reflect.TypeOf(map[json.Number]json.Number{}), false)
+	assert.NoError(t, err)
+
+	strOps, numOps = 0, 0
+	for _, ins := range p2 {
+		switch ins.Op() {
+		case ir.OP_str:
+			strOps++
+		case ir.OP_number:
+			numOps++
+		}
+	}
+	assert.Equal(t, 2, strOps, "map[json.Number]json.Number should emit OP_str for map keys")
+	assert.Equal(t, 2, numOps, "map[json.Number]json.Number should still emit OP_number for map values")
 }
