@@ -1226,3 +1226,82 @@ func TestMarshalInfOrNan(t *testing.T) {
 		assert.True(t, strings.Contains(err.Error(), "json: unsupported value: NaN or ±Infinite"))
 	}
 }
+
+func TestMarshalMapJsonNumberKey(t *testing.T) {
+	singleKeyCases := []struct {
+		name string
+		in   map[json.Number]int
+	}{
+		{"numeric", map[json.Number]int{"123": 1}},
+		{"empty", map[json.Number]int{"": 1}},
+		{"non_numeric", map[json.Number]int{"abc": 1}},
+		{"escaped", map[json.Number]int{`a"b\c`: 1}},
+		{"html_chars", map[json.Number]int{"1<2&3>4": 1}},
+	}
+
+	escapeNoSort := Config{EscapeHTML: true}.Froze()
+	for _, tc := range singleKeyCases {
+		t.Run(tc.name, func(t *testing.T) {
+			stdOut, stdErr := json.Marshal(tc.in)
+			assert.NoError(t, stdErr)
+
+			for _, cfg := range []struct {
+				name string
+				api  API
+				want []byte
+			}{
+				{"ConfigDefault", ConfigDefault, nil},
+				{"ConfigStd", ConfigStd, stdOut},
+				{"EscapeHTMLNoSort", escapeNoSort, stdOut},
+			} {
+				got, err := cfg.api.Marshal(tc.in)
+				assert.NoError(t, err, cfg.name)
+				assert.True(t, json.Valid(got), "%s produced invalid JSON: %q", cfg.name, string(got))
+				if cfg.want != nil {
+					assert.Equal(t, string(cfg.want), string(got), cfg.name)
+				}
+				var decoded map[json.Number]int
+				assert.NoError(t, json.Unmarshal(got, &decoded), "%s output failed json.Unmarshal: %q", cfg.name, string(got))
+				assert.Equal(t, tc.in, decoded, cfg.name)
+			}
+		})
+	}
+
+	t.Run("multi_key_roundtrip", func(t *testing.T) {
+		in := map[json.Number]int{
+			"1":       10,
+			"2.5":     20,
+			"":        30,
+			"non-num": 40,
+			`q"uote`:  50,
+		}
+		got, err := ConfigDefault.Marshal(in)
+		assert.NoError(t, err)
+		assert.True(t, json.Valid(got), "invalid JSON: %q", string(got))
+
+		var decoded map[json.Number]int
+		assert.NoError(t, json.Unmarshal(got, &decoded))
+		assert.Equal(t, in, decoded)
+
+		stdOut, err := json.Marshal(in)
+		assert.NoError(t, err)
+		sortedOut, err := ConfigStd.Marshal(in)
+		assert.NoError(t, err)
+		assert.Equal(t, string(stdOut), string(sortedOut))
+	})
+
+	t.Run("json_number_key_and_value", func(t *testing.T) {
+		in := map[json.Number]json.Number{"123": "456"}
+		stdOut, err := json.Marshal(in)
+		assert.NoError(t, err)
+
+		got, err := ConfigDefault.Marshal(in)
+		assert.NoError(t, err)
+		assert.Equal(t, string(stdOut), string(got))
+
+		// Invalid json.Number value must still fail even though keys are encoded as strings.
+		invalidVal := map[json.Number]json.Number{"abc": "not-a-number"}
+		_, err = ConfigDefault.Marshal(invalidVal)
+		assert.Error(t, err)
+	})
+}
