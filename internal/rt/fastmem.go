@@ -17,25 +17,28 @@
 package rt
 
 import (
+	"encoding/binary"
 	"reflect"
 	"unsafe"
 
 	"github.com/bytedance/sonic/option"
 )
 
+// The amd64 assemblers read little-endian immediates, including at unaligned offsets.
+//
 //go:nosplit
 func Get16(v []byte) int16 {
-	return *(*int16)((*GoSlice)(unsafe.Pointer(&v)).Ptr)
+	return int16(binary.LittleEndian.Uint16(v))
 }
 
 //go:nosplit
 func Get32(v []byte) int32 {
-	return *(*int32)((*GoSlice)(unsafe.Pointer(&v)).Ptr)
+	return int32(binary.LittleEndian.Uint32(v))
 }
 
 //go:nosplit
 func Get64(v []byte) int64 {
-	return *(*int64)((*GoSlice)(unsafe.Pointer(&v)).Ptr)
+	return int64(binary.LittleEndian.Uint64(v))
 }
 
 //go:nosplit
